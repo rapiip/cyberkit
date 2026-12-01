@@ -994,6 +994,66 @@ test('audit route deep scan adds passive HTML, standards-file, and CORS findings
   }
 });
 
+test('audit route derives the resource inventory and HTML findings from one parser', async () => {
+  const restoreDns = installDnsMock();
+  const restoreTls = installTlsMock({ san: 'DNS:audit-inventory.example.com' });
+  const host = 'audit-inventory.example.com';
+  const mocks = installHttpMocks((options) => {
+    const path = String(options.path || '/');
+    if (path === '/robots.txt' || path === '/.well-known/security.txt') {
+      return { statusCode: 404, statusMessage: 'Not Found', body: '' };
+    }
+    return {
+      headers: {
+        'content-type': 'text/html; charset=utf-8',
+        'content-security-policy': "default-src 'self'",
+        'x-frame-options': 'DENY',
+        'x-content-type-options': 'nosniff',
+        'strict-transport-security': 'max-age=63072000',
+        'referrer-policy': 'strict-origin-when-cross-origin',
+      },
+      body: `<html><head>
+        <script src="//cdn.example.org/lib.js"></script>
+        <script src="/local.js"></script>
+        <link rel="stylesheet" href="/site.css">
+        <meta name="generator" content="ExampleCMS 3.1">
+      </head><body>
+        <img srcset="https://img.example.net/a.png 1x, https://img.example.net/b.png 2x">
+        <form action="http://insecure.example.com/login" method="post"></form>
+      </body></html>`,
+    };
+  });
+
+  try {
+    const response = await auditPost(jsonRequest({ url: `https://${host}`, scanDepth: 'deep' }));
+    const data = await response.json();
+    const ids = (data.findings as Array<{ id: string }>).map((finding) => finding.id);
+
+    // Protocol-relative and srcset references resolve like any other resource.
+    assert.ok(data.resourceInventory.origins.includes('https://cdn.example.org'));
+    assert.ok(data.resourceInventory.origins.includes('https://img.example.net'));
+    // Only cross-origin scripts are third-party; the same-origin script stays out.
+    assert.deepEqual(data.resourceInventory.scripts, ['https://cdn.example.org/lib.js']);
+    assert.deepEqual(data.deepChecks.thirdPartyScripts, data.resourceInventory.scripts);
+    // The inventory lists same-origin stylesheets, but SRI only counts cross-origin tags.
+    assert.ok(data.resourceInventory.stylesheets.includes(`https://${host}/site.css`));
+    assert.equal(data.resourceInventory.sri.eligible, 1);
+    assert.equal(data.resourceInventory.sri.covered, 0);
+
+    assert.ok(ids.includes('third-party-scripts'), `expected third-party-scripts in ${ids.join(', ')}`);
+    assert.ok(ids.includes('sri-missing'), `expected sri-missing in ${ids.join(', ')}`);
+    assert.ok(ids.includes('insecure-form-action'), `expected insecure-form-action in ${ids.join(', ')}`);
+    assert.ok(ids.includes('framework-disclosure'), `expected framework-disclosure in ${ids.join(', ')}`);
+    // A form action is reported once, as an insecure form, not twice as a generic resource.
+    assert.equal(ids.filter((id) => id === 'insecure-form-action').length, 1);
+    assert.equal(ids.includes('insecure-resource-signal'), false);
+  } finally {
+    mocks.restore();
+    restoreTls();
+    restoreDns();
+  }
+});
+
 test('audit route standard scan omits deep-only analysis', async () => {
   const restoreDns = installDnsMock();
   const restoreTls = installTlsMock({});

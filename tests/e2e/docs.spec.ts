@@ -1,5 +1,7 @@
 import { test, expect } from '@playwright/test';
 
+import { changelog } from '../../src/lib/changelog';
+
 /**
  * Documentation pages are generated from data modules, so these tests check the
  * generated output rather than the data: a table that silently renders nothing
@@ -35,8 +37,12 @@ test('changelog lists releases newest first with change kinds', async ({ page })
   await expect(page.getByRole('heading', { name: 'Changelog' })).toBeVisible();
 
   const versions = page.locator('h2[id^="release-"]');
-  await expect(versions.first()).toHaveText('v0.2.0');
-  await expect(versions.last()).toHaveText('v0.1.0');
+  // The rendered order must match the data module, newest first, so a new entry
+  // cannot silently land in the wrong position.
+  await expect(versions).toHaveCount(changelog.length);
+  expect(await versions.allTextContents()).toEqual(
+    changelog.map((entry) => `v${entry.version}`)
+  );
 
   await expect(page.getByText('Added').first()).toBeVisible();
   await expect(page.getByText('Fixed').first()).toBeVisible();

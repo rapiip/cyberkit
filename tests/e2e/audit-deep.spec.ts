@@ -43,6 +43,13 @@ test.describe('Deep audit results', () => {
     await expect(page.getByRole('heading', { name: 'Baseline Comparison' })).toBeVisible();
     await expect(page.getByText('Regression', { exact: true })).toBeVisible();
     await expect(page.getByText('robots: 200 → 200')).toBeVisible();
+    // Probe evidence, TLS transitions, and introduced findings are rendered.
+    await expect(page.getByText('CORS reflection probes')).toBeVisible();
+    await expect(page.getByText('ACAO: https://evil.example.com · credentials')).toBeVisible();
+    await expect(page.getByText('TLS transitions')).toBeVisible();
+    await expect(page.getByText('ECDHE-RSA-AES128-GCM-SHA256')).toBeVisible();
+    await expect(page.getByText('Introduced since baseline')).toBeVisible();
+    await expect(page.getByText('X-Frame-Options is absent, so framing is unrestricted')).toBeVisible();
     expect(errors).toEqual([]);
   });
 

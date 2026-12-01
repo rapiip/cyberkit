@@ -42,6 +42,11 @@ export const deepAuditPayload = {
     target: { baseline: 'example.com', current: 'example.com', matches: true },
     depth: { baseline: 'deep', current: 'deep', matches: true },
     reason: null,
+    introduced: [
+      { id: 'cors-reflection-credentials', title: 'CORS reflects an untrusted origin with credentials enabled', severity: 'critical' },
+      { id: 'xfo-missing', title: 'X-Frame-Options is absent, so framing is unrestricted', severity: 'medium' },
+    ],
+    resolved: [{ id: 'csp-missing' }],
   },
   redirectChain: [{ url: 'https://example.com/', status: 200 }],
   tls: {
@@ -85,7 +90,16 @@ export const deepAuditPayload = {
     forms: [],
     sri: { covered: 0, eligible: 1 },
   },
-  corsProbes: [],
+  corsProbes: [
+    {
+      origin: 'https://evil.example.com',
+      status: 204,
+      allowOrigin: 'https://evil.example.com',
+      allowCredentials: true,
+      vary: 'Origin',
+    },
+    { origin: 'null', status: 204, allowOrigin: null, allowCredentials: false, vary: 'Origin' },
+  ],
   standardsFiles: [
     { key: 'manifest', url: 'https://example.com/manifest.webmanifest', status: 200, found: true, valid: true },
     { key: 'adsTxt', url: 'https://example.com/ads.txt', status: 404, found: false, valid: null },

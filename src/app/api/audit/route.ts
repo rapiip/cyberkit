@@ -437,7 +437,7 @@ function analyzeHtmlDocument(body: string, pageUrl: string): HtmlAnalysis {
         const url = resolved.toString();
         const external = resolved.origin !== pageOrigin;
         if (external) origins.add(resolved.origin);
-        if (resolved.protocol === 'http:') push(insecureReferences, url);
+        if (resolved.protocol === 'http:' && tag.name !== 'form') push(insecureReferences, url);
         if (tag.name === 'script' && external) push(scripts, url);
         if (tag.name === 'iframe' && external) iframeOrigins.add(resolved.origin);
         if (tag.name === 'link' && attribute === 'href' && relTokens?.has('stylesheet')) push(stylesheets, url);
@@ -1971,24 +1971,17 @@ export async function POST(request: Request) {
       forms: [] as string[],
       sri: { covered: 0, eligible: 0 },
     };
-    if (deep && webResult.success && webResult.body) {
-      const body = webResult.body;
-      const externalOrigins = new Set<string>();
-      for (const match of body.matchAll(/(?:src|href|action|srcset)=\s*["']([^"']+)["']/gi)) {
-        for (const candidate of match[1].split(/[,\s]+/)) {
-          try {
-            const resolved = new URL(candidate, webResult.finalUrl);
-            if (/^https?:$/i.test(resolved.protocol) && resolved.origin !== targetUrl.origin) externalOrigins.add(resolved.origin);
-          } catch {
-            // Ignore malformed HTML attributes; the source is still bounded and passive.
-          }
-        }
-      }
-      const iframeOrigins = [...body.matchAll(/<iframe[^>]+src=["']([^"']+)["']/gi)]
-        .map((match) => {
-          try { return new URL(match[1], webResult.finalUrl).origin; } catch { return null; }
-        })
-        .filter((origin): origin is string => Boolean(origin) && origin !== targetUrl.origin);
+    if (deep && htmlAnalysis) {
+      // One parser feeds the inventory and the findings. A second, looser regex pass
+      // previously disagreed with the inventory on srcset descriptors,
+      // protocol-relative URLs, and link rel filtering.
+      const externalOrigins = new Set(htmlAnalysis.origins);
+      const iframeOrigins = htmlAnalysis.iframeOrigins;
+      const thirdPartyScripts = htmlAnalysis.scripts;
+      const inlineScripts = htmlAnalysis.inlineScripts;
+      const insecureResources = htmlAnalysis.insecureReferences;
+      const formsOverHttp = htmlAnalysis.insecureForms;
+      const sourceMaps = htmlAnalysis.sourceMaps;
       if (externalOrigins.size > 0) {
         findings.push(makeFinding(
           'external-origin-inventory',
@@ -2002,20 +1995,13 @@ export async function POST(request: Request) {
       if (iframeOrigins.length > 0) {
         findings.push(makeFinding(
           'external-iframe', 'External iframe content is embedded', 'low', 'high',
-          `External iframe origin(s): ${[...new Set(iframeOrigins)].slice(0, 8).join(', ')}.`,
+          `External iframe origin(s): ${iframeOrigins.slice(0, 8).join(', ')}.`,
           'Review embedded content permissions and restrict frame-src/frame-ancestors deliberately.',
           webResult.finalUrl, ['https://developer.mozilla.org/docs/Web/HTML/Element/iframe'], 0
         ));
       }
       resourceInventory.origins = [...externalOrigins].slice(0, 40);
-      resourceInventory.iframes = [...new Set(iframeOrigins)].slice(0, 20);
-      const thirdPartyScripts = [...body.matchAll(/<script[^>]+src=["']([^"']+)["']/gi)]
-        .map((match) => match[1])
-        .filter((src) => /^https?:\/\//i.test(src) && !src.startsWith(`${targetUrl.origin}/`));
-      const inlineScripts = [...body.matchAll(/<script(?:\s[^>]*)?>/gi)].length - thirdPartyScripts.length;
-      const insecureResources = [...body.matchAll(/(?:src|href|action)=["'](http:\/\/[^"']+)["']/gi)].map((match) => match[1]);
-      const sourceMaps = [...body.matchAll(/(?:sourceMappingURL=|\.map(?:["'\s]))([^\s"']*)/gi)].map((match) => match[1]).slice(0, 5);
-      const formsOverHttp = [...body.matchAll(/<form[^>]+action=["'](http:\/\/[^"']+)["']/gi)].map((match) => match[1]);
+      resourceInventory.iframes = iframeOrigins.slice(0, 20);
 
       if (thirdPartyScripts.length > 0) {
         findings.push(makeFinding(
@@ -2069,35 +2055,26 @@ export async function POST(request: Request) {
           0
         ));
       }
-      const tagsWithIntegrity = [...body.matchAll(/<(script|link)\b[^>]*integrity=/gi)].length;
-      const externalScriptTags = [...body.matchAll(/<script[^>]+src=["']https?:\/\/[^"']+["']/gi)].length;
-      const externalStyleTags = [...body.matchAll(/<link[^>]+rel=["']stylesheet["'][^>]*>/gi)].length;
-      const externalTagsWithoutSri = Math.max(0, (externalScriptTags + externalStyleTags) - tagsWithIntegrity);
+      const unverifiedTags = Math.max(0, htmlAnalysis.sri.eligible - htmlAnalysis.sri.covered);
       resourceInventory.scripts = thirdPartyScripts.slice(0, 25);
-      resourceInventory.stylesheets = [...body.matchAll(/<link[^>]+rel=["']stylesheet["'][^>]+href=["']([^"']+)["']/gi)]
-        .map((match) => match[1])
-        .slice(0, 25);
-      resourceInventory.images = [...body.matchAll(/<img[^>]+src=["']([^"']+)["']/gi)]
-        .map((match) => match[1])
-        .slice(0, 25);
-      resourceInventory.forms = [...body.matchAll(/<form[^>]+action=["']([^"']+)["']/gi)]
-        .map((match) => match[1])
-        .slice(0, 15);
+      resourceInventory.stylesheets = htmlAnalysis.stylesheets.slice(0, 25);
+      resourceInventory.images = htmlAnalysis.images.slice(0, 25);
+      resourceInventory.forms = htmlAnalysis.forms.slice(0, 15);
       resourceInventory.sri = {
-        covered: tagsWithIntegrity,
-        eligible: externalScriptTags + externalStyleTags,
+        covered: htmlAnalysis.sri.covered,
+        eligible: htmlAnalysis.sri.eligible,
       };
-      if (externalTagsWithoutSri > 0) {
+      if (unverifiedTags > 0) {
         findings.push(makeFinding(
           'sri-missing',
           'External scripts or styles are loaded without Subresource Integrity',
           'low', 'medium',
-          `${externalTagsWithoutSri} external <script>/<link> tag(s) had no integrity attribute.`,
+          `${unverifiedTags} external <script>/<link> tag(s) had no integrity attribute.`,
           'Add integrity (and crossorigin) attributes to stable third-party assets where the provider supports it.',
           webResult.finalUrl, ['https://developer.mozilla.org/docs/Web/Security/Subresource_Integrity'], 0
         ));
       }
-      const generator = /<meta[^>]+name=["']generator["'][^>]+content=["']([^"']+)["']/i.exec(body)?.[1];
+      const generator = htmlAnalysis.generator;
       if (generator) {
         findings.push(makeFinding(
           'framework-disclosure',

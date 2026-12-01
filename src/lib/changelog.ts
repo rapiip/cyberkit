@@ -16,6 +16,33 @@ export interface ChangelogEntry {
 
 export const changelog: ChangelogEntry[] = [
   {
+    version: '0.3.0',
+    date: '2026-12-01',
+    summary: 'Deep security posture scanning with comparable baselines.',
+    changes: [
+      {
+        kind: 'added',
+        text: 'Deep audit reports DNS mail posture (SPF, DMARC, MX, CAA), a TLS certificate matrix (key type and size, signature, SAN, hostname coverage, OCSP stapling), and an external resource origin inventory, all inside the single origin you submit.',
+      },
+      {
+        kind: 'added',
+        text: 'Optional standards files (manifest.webmanifest, ads.txt, assetlinks.json, apple-app-site-association) are fetched once each and reported as present, absent, or invalid JSON, with the raw body never leaving the server.',
+      },
+      {
+        kind: 'added',
+        text: 'Baseline comparison names the reason it cannot compare: a baseline from another hostname or another scan depth is labelled informational instead of being reported as a regression.',
+      },
+      {
+        kind: 'changed',
+        text: 'Snapshot diffs now cover headers, CSP directives, redirect chains, TLS protocol and cipher, external origins, and standards-file status, and the Markdown report carries the same detail.',
+      },
+      {
+        kind: 'changed',
+        text: 'One HTML parser feeds both the resource inventory and the HTML findings, so protocol-relative URLs, srcset candidates, and same-origin assets are classified consistently.',
+      },
+    ],
+  },
+  {
     version: '0.2.0',
     date: '2026-11-16',
     summary: 'Accessibility, metadata, and hydration hardening across the console.',

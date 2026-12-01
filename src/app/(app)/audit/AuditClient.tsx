@@ -46,6 +46,27 @@ interface AuditComparison {
   target?: { baseline: string | null; current: string; matches: boolean | null };
   depth?: { baseline: string | null; current: 'standard' | 'deep'; matches: boolean | null };
   reason?: string | null;
+  introduced?: Array<{ id: string; title?: string; severity?: string }>;
+  resolved?: Array<{ id: string; title?: string }>;
+}
+
+interface CorsProbe {
+  origin: string;
+  status: number;
+  allowOrigin: string | null;
+  allowCredentials: boolean;
+  vary: string | null;
+}
+
+/** TLS fields whose value changed between the baseline and the current run. */
+function tlsDiffRows(diff: SnapshotDiff) {
+  const tls = diff.tls;
+  if (!tls) return [];
+  return [
+    { label: 'Protocol', before: tls.protocol?.before ?? null, after: tls.protocol?.after ?? null },
+    { label: 'Cipher', before: tls.cipher?.before ?? null, after: tls.cipher?.after ?? null },
+    { label: 'Valid until', before: tls.validTo?.before ?? null, after: tls.validTo?.after ?? null },
+  ].filter((row) => row.before !== row.after);
 }
 
 interface AuditScoring {
@@ -131,7 +152,7 @@ interface SnapshotDiff {
   cspChanges: Array<{ directive: string; before: string | null; after: string | null }>;
   redirectChanged: boolean;
   redirects: { before: string[]; after: string[] };
-  tls: {
+  tls?: {
     protocol: { before: string | null; after: string | null };
     cipher: { before: string | null; after: string | null };
     validTo: { before: string | null; after: string | null };
@@ -183,6 +204,7 @@ export default function AuditPage() {
   const [resourceInventory, setResourceInventory] = useState<ResourceInventory | null>(null);
   const [snapshotDiff, setSnapshotDiff] = useState<SnapshotDiff | null>(null);
   const [standardsFiles, setStandardsFiles] = useState<StandardsFile[]>([]);
+  const [corsProbes, setCorsProbes] = useState<CorsProbe[]>([]);
   const { addReport } = useReportsStore();
 
 
@@ -229,6 +251,7 @@ export default function AuditPage() {
     setResourceInventory(null);
     setSnapshotDiff(null);
     setStandardsFiles([]);
+    setCorsProbes([]);
 
     let targetUrl = url.trim();
     if (!targetUrl.startsWith('http://') && !targetUrl.startsWith('https://')) {
@@ -285,6 +308,7 @@ export default function AuditPage() {
         resourceInventory?: ResourceInventory;
         snapshotDiff?: SnapshotDiff | null;
         standardsFiles?: StandardsFile[];
+        corsProbes?: CorsProbe[];
       };
 
       if (!response.ok || !resData.success) {
@@ -319,6 +343,7 @@ export default function AuditPage() {
       setResourceInventory(resData.resourceInventory ?? null);
       setSnapshotDiff(resData.snapshotDiff ?? null);
       setStandardsFiles(resData.standardsFiles ?? []);
+      setCorsProbes(resData.corsProbes ?? []);
       setBaseline({
         score: resData.score ?? 0,
         hostname: resData.hostname || '',
@@ -407,12 +432,19 @@ ${resData.resourceInventory.origins.map((origin) => `* ${origin}`).join('\n')}
 ${resData.standardsFiles && resData.standardsFiles.length ? `## Optional Standards Files
 ${resData.standardsFiles.map((entry) => `* ${entry.key}: ${entry.found ? `HTTP ${entry.status}${entry.valid === false ? ' (invalid JSON)' : entry.valid ? ' (parsed)' : ''}` : 'absent'}`).join('\n')}
 ` : ''}
+${resData.corsProbes && resData.corsProbes.length ? `## CORS Reflection Probes
+${resData.corsProbes.map((probe) => `* \`${probe.origin}\`: preflight ${probe.status || 'error'} · ACAO ${probe.allowOrigin || 'absent'}${probe.allowCredentials ? ' · credentials allowed' : ''}`).join('\n')}
+` : ''}
 ${resData.snapshotDiff ? `## Snapshot Diff
 * **Header changes**: ${resData.snapshotDiff.headerChanges.length}
 * **CSP directive changes**: ${resData.snapshotDiff.cspChanges.length}
-* **Redirect chain changed**: ${resData.snapshotDiff.redirectChanged ? 'yes' : 'no'}
+* **Redirect chain changed**: ${resData.snapshotDiff.redirectChanged ? 'yes' : 'no'}${resData.snapshotDiff.redirectChanged ? ` (before: ${resData.snapshotDiff.redirects.before.join(' -> ') || 'none'}; after: ${resData.snapshotDiff.redirects.after.join(' -> ') || 'none'})` : ''}
+* **TLS protocol**: ${resData.snapshotDiff.tls?.protocol.before ?? 'unknown'} -> ${resData.snapshotDiff.tls?.protocol.after ?? 'unknown'}
+* **TLS cipher**: ${resData.snapshotDiff.tls?.cipher.before ?? 'unknown'} -> ${resData.snapshotDiff.tls?.cipher.after ?? 'unknown'}
+* **TLS valid until**: ${resData.snapshotDiff.tls?.validTo.before ?? 'unknown'} -> ${resData.snapshotDiff.tls?.validTo.after ?? 'unknown'}
 * **New external origins**: ${resData.snapshotDiff.newOrigins.join(', ') || 'none'}
 * **Removed external origins**: ${resData.snapshotDiff.removedOrigins.join(', ') || 'none'}
+* **Standards file changes**: ${resData.snapshotDiff.supportFiles.filter((entry) => entry.changed).map((entry) => `${entry.key} ${entry.beforeStatus ?? 'absent'} -> ${entry.afterStatus}`).join(', ') || 'none'}
 ` : ''}
 
 ---
@@ -481,6 +513,7 @@ ${resData.snapshotDiff ? `## Snapshot Diff
   const failedCount = checks.filter((c) => c.status === 'fail' || c.status === 'error').length;
   const topFindings = findings.slice(0, 3);
   const currentTone = score !== null ? scoreTone(score) : null;
+  const tlsTransitions = snapshotDiff ? tlsDiffRows(snapshotDiff) : [];
 
   return (
     <div className="page-shell-tight max-w-5xl space-y-6">
@@ -727,7 +760,7 @@ ${resData.snapshotDiff ? `## Snapshot Diff
         </section>
       )}
 
-      {(dnsPosture || tlsPayload?.details || resourceInventory) && (
+      {(dnsPosture || tlsPayload?.details || resourceInventory || corsProbes.length > 0) && (
         <section className="glass-card p-6 space-y-5" aria-labelledby="advanced-inspection-heading">
           <div>
             <p className="app-section-label mb-2">Advanced inspection</p>
@@ -801,6 +834,30 @@ ${resData.snapshotDiff ? `## Snapshot Diff
             )}
           </div>
 
+          {corsProbes.length > 0 && (
+            <div className="rounded-xl border border-border bg-black/10 p-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <p className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">CORS reflection probes</p>
+                <span className="text-xs text-muted-foreground">Sent from a disposable origin; responses are read, never stored.</span>
+              </div>
+              <div className="mt-3 space-y-2">
+                {corsProbes.map((probe) => {
+                  const reflected = probe.allowOrigin === probe.origin;
+                  return (
+                    <div key={probe.origin} className="flex flex-wrap items-start justify-between gap-2 rounded-lg border border-border bg-surface px-3 py-2 text-xs">
+                      <span className="font-mono text-foreground">{probe.origin}</span>
+                      <span className="text-muted-foreground">preflight HTTP {probe.status || 'error'}</span>
+                      <span className={reflected ? 'font-semibold text-status-fail' : 'text-status-pass'}>
+                        {probe.allowOrigin ? `ACAO: ${probe.allowOrigin}` : 'no ACAO'}
+                        {probe.allowCredentials ? ' · credentials' : ''}
+                      </span>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
           {resourceInventory && (
             <div className="rounded-xl border border-border bg-black/10 p-4">
               <div className="flex flex-wrap items-center justify-between gap-2">
@@ -863,6 +920,43 @@ ${resData.snapshotDiff ? `## Snapshot Diff
                     <p className="mt-1 break-all text-status-pass">+ {change.after ?? '(absent)'}</p>
                   </div>
                 ))}
+              </div>
+            </div>
+          )}
+          {tlsTransitions.length > 0 && (
+            <div className="rounded-xl border border-border bg-black/10 p-4">
+              <p className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">TLS transitions</p>
+              <div className="mt-2 space-y-2">
+                {tlsTransitions.map((change) => (
+                  <div key={change.label} className="text-xs">
+                    <p className="font-mono font-semibold text-foreground">{change.label}</p>
+                    <p className="mt-1 break-all text-status-fail">- {change.before ?? '(absent)'}</p>
+                    <p className="mt-1 break-all text-status-pass">+ {change.after ?? '(absent)'}</p>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+          {snapshotDiff.redirectChanged && (
+            <div className="rounded-xl border border-border bg-black/10 p-4">
+              <p className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">Redirect chain</p>
+              <div className="mt-2 grid gap-3 sm:grid-cols-2">
+                <div>
+                  <p className="text-xs font-semibold text-muted-foreground">Before</p>
+                  <div className="mt-1 space-y-1 font-mono text-xs">
+                    {snapshotDiff.redirects.before.length
+                      ? snapshotDiff.redirects.before.map((hop) => <p key={hop} className="break-all text-status-fail">- {hop}</p>)
+                      : <p className="text-muted-foreground">(no hops)</p>}
+                  </div>
+                </div>
+                <div>
+                  <p className="text-xs font-semibold text-muted-foreground">After</p>
+                  <div className="mt-1 space-y-1 font-mono text-xs">
+                    {snapshotDiff.redirects.after.length
+                      ? snapshotDiff.redirects.after.map((hop) => <p key={hop} className="break-all text-status-pass">+ {hop}</p>)
+                      : <p className="text-muted-foreground">(no hops)</p>}
+                  </div>
+                </div>
               </div>
             </div>
           )}
@@ -932,6 +1026,22 @@ ${resData.snapshotDiff ? `## Snapshot Diff
             <p className="text-xs text-muted-foreground">
               Baseline target: {comparison.target?.baseline || 'unknown'} · current: {comparison.target?.current || 'unknown'} · depth: {comparison.depth?.baseline || 'unknown'} → {comparison.depth?.current || 'unknown'}
             </p>
+          )}
+          {comparison.introduced && comparison.introduced.length > 0 && (
+            <div className="rounded-xl border border-border bg-black/10 p-4">
+              <p className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">Introduced since baseline</p>
+              <ul className="mt-2 space-y-1 text-sm">
+                {comparison.introduced.slice(0, 5).map((finding) => (
+                  <li key={finding.id} className="flex flex-wrap items-baseline justify-between gap-2">
+                    <span className="text-foreground">{finding.title || finding.id}</span>
+                    {finding.severity && <span className="text-xs uppercase text-muted-foreground">{finding.severity}</span>}
+                  </li>
+                ))}
+                {comparison.introduced.length > 5 && (
+                  <li className="text-xs text-muted-foreground">+{comparison.introduced.length - 5} more</li>
+                )}
+              </ul>
+            </div>
           )}
         </div>
       )}

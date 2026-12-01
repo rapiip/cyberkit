@@ -37,23 +37,48 @@ export const apiEndpoints: ApiEndpoint[] = [
     path: '/api/audit',
     methods: ['POST'],
     summary:
-      'Runs the full website security audit in one request: response headers, TLS certificate, cookie flags, CORS, robots.txt, and security.txt.',
+      'Runs the full website security audit in one request: response headers, TLS certificate, cookie flags, CORS, robots.txt, and security.txt, plus passive deep analysis on request.',
     parameters: [
       { name: 'url', type: 'string', required: true, description: 'Absolute http(s) URL of the target.' },
+      {
+        name: 'scanDepth',
+        type: "'standard' | 'deep'",
+        required: false,
+        description:
+          'Defaults to standard. Deep adds DNS mail posture, the TLS certificate matrix, external resource origins, CORS reflection probes, and optional standards files.',
+      },
       {
         name: 'baseline',
         type: 'object',
         required: false,
-        description: 'Previous audit payload used to compute regressions between runs.',
+        description:
+          'Previous audit result used for the finding and snapshot diff. A baseline captured for another hostname or scan depth is reported as not comparable instead of as a regression.',
       },
     ],
-    returns: ['target', 'checks', 'score', 'grade', 'findings', 'timestamp'],
+    returns: [
+      'target',
+      'checks',
+      'score',
+      'grade',
+      'findings',
+      'comparison',
+      'snapshotDiff',
+      'dnsPosture',
+      'tls',
+      'resourceInventory',
+      'corsProbes',
+      'standardsFiles',
+      'scanDepth',
+      'deepChecks',
+    ],
     notes: [
       'Private, loopback, link-local, and cloud metadata addresses are rejected before any request is made.',
       'Outbound requests share an absolute deadline; a target that trickles bytes cannot extend it.',
+      'Deep mode reads fixed same-origin paths only: no port scan, directory fuzzing, subdomain brute force, or injection.',
+      'Standards-file bodies are parsed on the server and never returned; the response reports presence and parse outcome.',
     ],
     rateLimited: true,
-    example: JSON.stringify({ url: 'https://example.com' }, null, 2),
+    example: JSON.stringify({ url: 'https://example.com', scanDepth: 'deep' }, null, 2),
   },
   {
     path: '/api/headers',
