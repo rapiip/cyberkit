@@ -1,6 +1,6 @@
 'use client';
 
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState, useSyncExternalStore } from 'react';
 import { ArrowDown, ArrowUp, Plus, RotateCcw, Save, Trash2, WandSparkles } from 'lucide-react';
 import StatePanel from '@/components/ui/StatePanel';
 import {
@@ -12,14 +12,13 @@ import {
   type TransformOperationId,
   type TransformStep,
 } from '@/lib/tools/transforms/engine';
-
-const STORAGE_PREFIX = 'cyberkit:pipeline-recipes:';
-
-interface SavedRecipe {
-  id: string;
-  name: string;
-  steps: TransformStep[];
-}
+import {
+  getPipelineRecipesSnapshot,
+  getServerPipelineRecipesSnapshot,
+  invalidatePipelineRecipes,
+  subscribePipelineRecipes,
+  writePipelineRecipes,
+} from '@/lib/store/pipeline-recipes';
 
 interface TransformationPipelineProps {
   workspaceId: 'data-transformation' | 'ctf-decoder-workbench';
@@ -76,22 +75,6 @@ export default function TransformationPipeline({ workspaceId }: TransformationPi
   const [input, setInput] = useState('');
   const [steps, setSteps] = useState<TransformStep[]>([]);
   const [history, setHistory] = useState<TransformStep[][]>([]);
-  const [recipes, setRecipes] = useState<SavedRecipe[]>(() => {
-    if (typeof window === 'undefined') {
-      return [];
-    }
-    const stored = localStorage.getItem(`${STORAGE_PREFIX}${workspaceId}`);
-    if (!stored) {
-      return [];
-    }
-    try {
-      const parsed = JSON.parse(stored) as SavedRecipe[];
-      return Array.isArray(parsed) ? parsed : [];
-    } catch {
-      localStorage.removeItem(`${STORAGE_PREFIX}${workspaceId}`);
-      return [];
-    }
-  });
   const [selectedOperation, setSelectedOperation] = useState<TransformOperationId>('base64-decode');
   const [inputEncoding, setInputEncoding] = useState<TransformEncoding>('utf8');
   const [outputEncoding, setOutputEncoding] = useState<TransformEncoding>('utf8');
@@ -106,6 +89,23 @@ export default function TransformationPipeline({ workspaceId }: TransformationPi
     return listTransformOperations().filter((operation) => allowed.has(operation.id));
   }, [workspaceId]);
 
+  // Recipes are an external store, so they are read with useSyncExternalStore:
+  // hydration matches the prerendered markup, then the stored list appears.
+  const recipes = useSyncExternalStore(
+    subscribePipelineRecipes,
+    () => getPipelineRecipesSnapshot(workspaceId),
+    getServerPipelineRecipesSnapshot,
+  );
+
+  useEffect(() => {
+    const syncAcrossTabs = (event: StorageEvent) => {
+      if (!event.key || !event.key.startsWith('cyberkit:pipeline-recipes:')) return;
+      invalidatePipelineRecipes();
+    };
+    window.addEventListener('storage', syncAcrossTabs);
+    return () => window.removeEventListener('storage', syncAcrossTabs);
+  }, []);
+
   const suggestions = useMemo(
     () => suggestTransformOperations(input).filter((suggestion) =>
       operations.some((operation) => operation.id === suggestion.operationId)
@@ -117,6 +117,21 @@ export default function TransformationPipeline({ workspaceId }: TransformationPi
   const pushHistory = (nextSteps: TransformStep[]) => {
     setHistory((current) => [...current.slice(-19), steps]);
     setSteps(nextSteps);
+  };
+
+  /**
+   * Option tweaks (shift, XOR key, input format) are continuous edits, so they
+   * mutate the current step list without recording an undo entry. Otherwise a
+   * single typed key would consume the entire history buffer.
+   */
+  const updateStepOptions = (stepId: string, options: Partial<NonNullable<TransformStep['options']>>) => {
+    setSteps((current) =>
+      current.map((candidate) =>
+        candidate.id === stepId
+          ? { ...candidate, options: { ...candidate.options, ...options } }
+          : candidate
+      )
+    );
   };
 
   const runPipeline = () => {
@@ -135,8 +150,14 @@ export default function TransformationPipeline({ workspaceId }: TransformationPi
   const saveRecipe = () => {
     if (!recipeName.trim()) return;
     const nextRecipes = [...recipes, { id: crypto.randomUUID(), name: recipeName.trim(), steps }];
-    setRecipes(nextRecipes);
-    localStorage.setItem(`${STORAGE_PREFIX}${workspaceId}`, JSON.stringify(nextRecipes));
+    const write = writePipelineRecipes(workspaceId, nextRecipes);
+    setError(
+      write.persisted
+        ? ''
+        : write.message
+          ? `Recipe kept for this session only: ${write.message}`
+          : 'Recipe kept for this session only.'
+    );
     setRecipeName('');
     setSaveOpen(false);
   };
@@ -368,11 +389,7 @@ export default function TransformationPipeline({ workspaceId }: TransformationPi
                         className="input-cyber text-sm"
                         value={step.options?.shift ?? 3}
                         onChange={(event) =>
-                          pushHistory(steps.map((candidate) =>
-                            candidate.id === step.id
-                              ? { ...candidate, options: { ...candidate.options, shift: Number(event.target.value) || 3 } }
-                              : candidate
-                          ))
+                          updateStepOptions(step.id, { shift: Number(event.target.value) || 3 })
                         }
                       />
                     </div>
@@ -388,11 +405,7 @@ export default function TransformationPipeline({ workspaceId }: TransformationPi
                           className="input-cyber text-sm"
                           value={step.options?.xorKey ?? '0x41'}
                           onChange={(event) =>
-                            pushHistory(steps.map((candidate) =>
-                              candidate.id === step.id
-                                ? { ...candidate, options: { ...candidate.options, xorKey: event.target.value } }
-                                : candidate
-                            ))
+                            updateStepOptions(step.id, { xorKey: event.target.value })
                           }
                         />
                       </div>
@@ -402,11 +415,9 @@ export default function TransformationPipeline({ workspaceId }: TransformationPi
                           className="input-cyber text-sm"
                           value={step.options?.xorInputFormat ?? 'text'}
                           onChange={(event) =>
-                            pushHistory(steps.map((candidate) =>
-                              candidate.id === step.id
-                                ? { ...candidate, options: { ...candidate.options, xorInputFormat: event.target.value as 'text' | 'hex' } }
-                                : candidate
-                            ))
+                            updateStepOptions(step.id, {
+                              xorInputFormat: event.target.value as 'text' | 'hex',
+                            })
                           }
                         >
                           <option value="text">Text</option>
@@ -460,7 +471,11 @@ export default function TransformationPipeline({ workspaceId }: TransformationPi
                     type="button"
                     onClick={() => {
                       setHistory((current) => [...current.slice(-19), steps]);
-                      setSteps(recipe.steps.map((step) => ({ ...step, id: crypto.randomUUID() })));
+                      setSteps(recipe.steps.map((step) => ({
+                        ...step,
+                        id: crypto.randomUUID(),
+                        options: { ...createStep(step.operationId).options, ...step.options },
+                      })));
                     }}
                     className="btn-cyber btn-ghost btn-sm"
                   >

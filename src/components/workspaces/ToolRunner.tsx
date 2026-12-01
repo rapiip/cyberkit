@@ -1,6 +1,6 @@
 'use client';
 
-import { useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   Check,
@@ -11,9 +11,10 @@ import {
   FileText,
   Info,
   Play,
+  Star,
   X,
 } from 'lucide-react';
-import { useHistoryStore } from '@/lib/store';
+import { useFavoritesStore, useHistoryStore } from '@/lib/store';
 import { useWorkspaceSessionStore } from '@/lib/store/workspace-session';
 import { createToolResultExport, normalizeToolResult } from '@/lib/tools/result-model';
 import type { ToolMetadata } from '@/lib/tools/metadata';
@@ -27,10 +28,30 @@ interface ToolRunnerProps {
    * workspace can assemble a cross-tool report.
    */
   workspaceId?: WorkspaceId;
+  /** Value supplied by a palette value command, seeded into the target input. */
+  prefillValue?: string;
 }
 
 /** Input ids that usually carry the thing being investigated, in priority order. */
 const TARGET_INPUT_IDS = ['url', 'hostname', 'ipOrDomain', 'query', 'cidr', 'ip', 'email', 'hash'];
+
+/** Same priority list used by value commands, plus token fields for JWT-style panels. */
+const PREFILL_INPUT_IDS = [...TARGET_INPUT_IDS, 'token'];
+
+/**
+ * Picks the input a deep-linked value belongs in. Tools without any of the
+ * known target ids fall back to their first text-like input so the value is
+ * never silently dropped.
+ */
+function prefillTargetId(tool: ToolMetadata) {
+  for (const id of PREFILL_INPUT_IDS) {
+    if (tool.inputs.some((input) => input.id === id)) return id;
+  }
+  const fallback = tool.inputs.find(
+    (input) => input.type === 'text' || input.type === 'url' || input.type === 'textarea'
+  );
+  return fallback?.id;
+}
 
 function primaryTarget(values: Record<string, unknown>, fallback: string) {
   for (const id of TARGET_INPUT_IDS) {
@@ -40,7 +61,7 @@ function primaryTarget(values: Record<string, unknown>, fallback: string) {
   return fallback.slice(0, 200);
 }
 
-export default function ToolRunner({ tool, workspaceId }: ToolRunnerProps) {
+export default function ToolRunner({ tool, workspaceId, prefillValue }: ToolRunnerProps) {
   const [formValues, setFormValues] = useState<Record<string, unknown>>(() => {
     const defaults: Record<string, unknown> = {};
     tool.inputs.forEach((input) => {
@@ -48,19 +69,41 @@ export default function ToolRunner({ tool, workspaceId }: ToolRunnerProps) {
       else if (input.type === 'checkbox') defaults[input.id] = false;
       else defaults[input.id] = '';
     });
+    if (prefillValue) {
+      const targetId = prefillTargetId(tool);
+      if (targetId) defaults[targetId] = prefillValue;
+    }
     return defaults;
   });
   const [result, setResult] = useState<ToolResult | null>(null);
   const [running, setRunning] = useState(false);
   const [progress, setProgress] = useState<ToolExecutionProgress | null>(null);
   const [copied, setCopied] = useState(false);
+  const [copyError, setCopyError] = useState('');
   const [activeResultTab, setActiveResultTab] = useState<'summary' | 'raw' | 'explanation'>('summary');
   const [dragOverInputId, setDragOverInputId] = useState<string | null>(null);
   const [submitAttempted, setSubmitAttempted] = useState(false);
   const fileInputRefs = useRef<Record<string, HTMLInputElement | null>>({});
   const abortControllerRef = useRef<AbortController | null>(null);
+  const copiedTimerRef = useRef<number | null>(null);
   const addEntry = useHistoryStore((state) => state.addEntry);
   const recordResult = useWorkspaceSessionStore((state) => state.recordResult);
+  const favorites = useFavoritesStore((state) => state.favorites);
+  const toggleFavorite = useFavoritesStore((state) => state.toggleFavorite);
+  const loadFavorites = useFavoritesStore((state) => state.loadFromStorage);
+  const favorite = favorites.includes(tool.id);
+
+  useEffect(() => {
+    loadFavorites();
+  }, [loadFavorites]);
+
+  // Leaving the panel must not keep a request alive or leave a pending timer.
+  useEffect(() => {
+    return () => {
+      abortControllerRef.current?.abort();
+      if (copiedTimerRef.current) clearTimeout(copiedTimerRef.current);
+    };
+  }, []);
 
   const validationErrors = useMemo(() => {
     const nextErrors: Record<string, string> = {};
@@ -82,8 +125,6 @@ export default function ToolRunner({ tool, workspaceId }: ToolRunnerProps) {
     });
     return nextErrors;
   }, [formValues, tool.inputs]);
-
-  const canRun = Object.keys(validationErrors).length === 0 && !running;
 
   const handleRun = async () => {
     setSubmitAttempted(true);
@@ -161,9 +202,20 @@ export default function ToolRunner({ tool, workspaceId }: ToolRunnerProps) {
 
   const handleCopy = async () => {
     if (!result?.rawOutput) return;
-    await navigator.clipboard.writeText(result.rawOutput);
-    setCopied(true);
-    window.setTimeout(() => setCopied(false), 2000);
+    try {
+      await navigator.clipboard.writeText(result.rawOutput);
+      setCopyError('');
+      setCopied(true);
+      if (copiedTimerRef.current) clearTimeout(copiedTimerRef.current);
+      copiedTimerRef.current = window.setTimeout(() => {
+        copiedTimerRef.current = null;
+        setCopied(false);
+      }, 2000);
+    } catch {
+      // Clipboard writes fail on insecure origins and when permission is denied.
+      setCopied(false);
+      setCopyError('Clipboard blocked by the browser. Use Export JSON instead.');
+    }
   };
 
   const handleExport = () => {
@@ -174,8 +226,12 @@ export default function ToolRunner({ tool, workspaceId }: ToolRunnerProps) {
     const anchor = document.createElement('a');
     anchor.href = url;
     anchor.download = `${tool.slug}-result.json`;
+    anchor.rel = 'noopener';
+    document.body.appendChild(anchor);
     anchor.click();
-    URL.revokeObjectURL(url);
+    anchor.remove();
+    // Revoking synchronously cancels the download in Firefox and Safari.
+    window.setTimeout(() => URL.revokeObjectURL(url), 10_000);
   };
 
   const handleInputChange = (input: ToolInput, value: unknown) => {
@@ -359,9 +415,22 @@ export default function ToolRunner({ tool, workspaceId }: ToolRunnerProps) {
   return (
     <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
       <section className="glass-card p-5" aria-labelledby={`${tool.id}-input-heading`}>
-        <h3 id={`${tool.id}-input-heading`} className="flex items-center gap-2 text-sm font-semibold">
-          <FileText size={14} /> Input
-        </h3>
+        <div className="flex items-start justify-between gap-3">
+          <h3 id={`${tool.id}-input-heading`} className="flex items-center gap-2 text-sm font-semibold">
+            <FileText size={14} /> Input
+          </h3>
+          <button
+            type="button"
+            onClick={() => toggleFavorite(tool.id)}
+            className={`btn-cyber btn-ghost btn-sm ${favorite ? 'text-cyber-amber' : 'text-muted-foreground'}`}
+            aria-pressed={favorite}
+            aria-label={favorite ? `Remove ${tool.name} from favorites` : `Add ${tool.name} to favorites`}
+            title={favorite ? 'Remove from favorites' : 'Add to favorites'}
+          >
+            <Star size={14} fill={favorite ? 'currentColor' : 'none'} />
+            {favorite ? 'Favorited' : 'Favorite'}
+          </button>
+        </div>
         <div className="mt-4 space-y-4">
           {tool.persistHistory === false && (
             <div className="rounded-xl border border-[color:var(--accent-border)] bg-[color:var(--accent-soft)] px-3 py-2 text-xs text-muted-foreground">
@@ -396,10 +465,15 @@ export default function ToolRunner({ tool, workspaceId }: ToolRunnerProps) {
               Complete the required fields before running this panel.
             </div>
           )}
+          {/*
+            Kept enabled while the form is incomplete: a disabled button gives a
+            keyboard or screen-reader user no way to discover which field is
+            missing. Submitting surfaces the per-field errors instead.
+          */}
           <button
             type="button"
             onClick={handleRun}
-            disabled={!canRun}
+            disabled={running}
             className="btn-cyber btn-primary btn-lg w-full disabled:cursor-not-allowed disabled:opacity-60"
           >
             {running ? (
@@ -473,6 +547,11 @@ export default function ToolRunner({ tool, workspaceId }: ToolRunnerProps) {
                 </button>
               )}
             </div>
+          )}
+          {copyError && (
+            <p role="alert" className="text-xs text-status-warn">
+              {copyError}
+            </p>
           )}
         </div>
 

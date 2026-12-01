@@ -15,16 +15,7 @@ import {
   renderWorkspaceReportMarkdown,
 } from '@/lib/tools/workspace-report';
 import type { WorkspaceDefinition } from '@/lib/tools/workspaces';
-
-function downloadFile(name: string, contents: string, mimeType: string) {
-  const blob = new Blob([contents], { type: mimeType });
-  const url = URL.createObjectURL(blob);
-  const anchor = document.createElement('a');
-  anchor.href = url;
-  anchor.download = name;
-  anchor.click();
-  URL.revokeObjectURL(url);
-}
+import { downloadTextFile } from '@/lib/utils/download';
 
 function fileSlug(value: string) {
   return value.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 60) || 'report';
@@ -99,7 +90,7 @@ export default function WorkspaceReportPanel({ workspace }: { workspace: Workspa
   const exportMarkdown = () =>
     run(() => {
       const report = build();
-      downloadFile(
+      downloadTextFile(
         `cyberkit-${fileSlug(workspace.name)}-${fileSlug(report.target)}.md`,
         renderWorkspaceReportMarkdown(report),
         'text/markdown;charset=utf-8'
@@ -109,7 +100,7 @@ export default function WorkspaceReportPanel({ workspace }: { workspace: Workspa
   const exportJson = () =>
     run(() => {
       const report = build();
-      downloadFile(
+      downloadTextFile(
         `cyberkit-${fileSlug(workspace.name)}-${fileSlug(report.target)}.json`,
         JSON.stringify(report, null, 2),
         'application/json'

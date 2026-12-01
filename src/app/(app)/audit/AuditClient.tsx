@@ -38,10 +38,14 @@ interface AuditFinding {
 }
 
 interface AuditComparison {
-  scoreDelta: number;
+  scoreDelta: number | null;
   introducedCount: number;
   resolvedCount: number;
   regression: boolean;
+  comparable?: boolean;
+  target?: { baseline: string | null; current: string; matches: boolean | null };
+  depth?: { baseline: string | null; current: 'standard' | 'deep'; matches: boolean | null };
+  reason?: string | null;
 }
 
 interface AuditScoring {
@@ -56,6 +60,99 @@ interface RedirectHop {
   location?: string;
 }
 
+interface DeepChecks {
+  thirdPartyScripts: string[];
+  htmlBytes: number;
+  sitemapValid: boolean;
+}
+
+interface SupportFiles {
+  robots?: { status: number; found: boolean };
+  securityTxt?: { status: number; found: boolean };
+  sitemap?: { status: number; found: boolean };
+  changePassword?: { status: number; found: boolean };
+}
+
+interface ResourceInventory {
+  origins: string[];
+  iframes: string[];
+  scripts: string[];
+  stylesheets: string[];
+  images: string[];
+  forms: string[];
+  sri: { covered: number; eligible: number };
+}
+
+interface StandardsFile {
+  key: string;
+  url: string;
+  status: number;
+  found: boolean;
+  valid: boolean | null;
+}
+
+interface DnsPosture {
+  spf: string[];
+  dmarc: string | null;
+  mx: string[];
+  caa: Array<{ issue?: string; issuewild?: string }>;
+  dnssec: string;
+}
+
+interface TlsDetails {
+  keyType?: string;
+  bits: number | null;
+  minimumKeyBits?: number | null;
+  signatureAlgorithm: string | null;
+  subjectAltNames: string[];
+  hostnameCovered: boolean | null;
+  hostnameError?: string | null;
+  ocspStapled: boolean;
+  ocspStatus?: 'stapled' | 'not-stapled' | 'unavailable';
+  ocspUrls?: string[];
+  isSelfSigned: boolean;
+  daysRemaining: number | null;
+  weakProtocol: boolean;
+  weakCipher: boolean;
+  weakKey: boolean;
+}
+
+interface TlsPayload {
+  protocol: string;
+  cipher: { name?: string; standardName?: string } | null;
+  issuer: string;
+  subject: string;
+  validTo: string;
+  details?: TlsDetails | null;
+}
+
+interface SnapshotDiff {
+  headerChanges: Array<{ header: string; before: string | null; after: string | null }>;
+  cspChanges: Array<{ directive: string; before: string | null; after: string | null }>;
+  redirectChanged: boolean;
+  redirects: { before: string[]; after: string[] };
+  tls: {
+    protocol: { before: string | null; after: string | null };
+    cipher: { before: string | null; after: string | null };
+    validTo: { before: string | null; after: string | null };
+  };
+  newOrigins: string[];
+  removedOrigins: string[];
+  supportFiles: Array<{ key: string; beforeStatus: number | null; afterStatus: number; changed: boolean }>;
+}
+
+interface BaselineSnapshot {
+  score: number;
+  hostname: string;
+  scanDepth: 'standard' | 'deep';
+  findings: Array<{ id: string }>;
+  headers: Record<string, string>;
+  redirectChain: RedirectHop[];
+  tls: { protocol: string; cipher: string; validTo: string };
+  resourceInventory: { origins: string[] };
+  supportFiles: SupportFiles;
+}
+
 function scoreTone(score: number) {
   if (score >= 85) return 'strong';
   if (score >= 70) return 'watch';
@@ -65,6 +162,7 @@ function scoreTone(score: number) {
 export default function AuditPage() {
   const [url, setUrl] = useState('');
   const [running, setRunning] = useState(false);
+  const [scanDepth, setScanDepth] = useState<'standard' | 'deep'>('deep');
   const [checks, setChecks] = useState<AuditCheck[]>([]);
   const [score, setScore] = useState<number | null>(null);
   const [grade, setGrade] = useState<string>('');
@@ -72,11 +170,19 @@ export default function AuditPage() {
   const [errorCode, setErrorCode] = useState('');
   const [errorRetryable, setErrorRetryable] = useState(false);
   const [auditReport, setAuditReport] = useState('');
+  const [auditedTarget, setAuditedTarget] = useState('');
   const [findings, setFindings] = useState<AuditFinding[]>([]);
   const [comparison, setComparison] = useState<AuditComparison | null>(null);
   const [scoring, setScoring] = useState<AuditScoring | null>(null);
   const [redirectChain, setRedirectChain] = useState<RedirectHop[]>([]);
-  const [baseline, setBaseline] = useState<{ score: number; findings: Array<{ id: string }> } | null>(null);
+  const [baseline, setBaseline] = useState<BaselineSnapshot | null>(null);
+  const [deepChecks, setDeepChecks] = useState<DeepChecks | null>(null);
+  const [supportFiles, setSupportFiles] = useState<SupportFiles | null>(null);
+  const [dnsPosture, setDnsPosture] = useState<DnsPosture | null>(null);
+  const [tlsPayload, setTlsPayload] = useState<TlsPayload | null>(null);
+  const [resourceInventory, setResourceInventory] = useState<ResourceInventory | null>(null);
+  const [snapshotDiff, setSnapshotDiff] = useState<SnapshotDiff | null>(null);
+  const [standardsFiles, setStandardsFiles] = useState<StandardsFile[]>([]);
   const { addReport } = useReportsStore();
 
 
@@ -94,6 +200,13 @@ export default function AuditPage() {
     'robots.txt presence',
   ];
 
+  const deepCheckNames = [
+    'DNS Mail Posture (SPF/DMARC)',
+    'TLS Certificate Details',
+    'Resource Origin Inventory',
+    'Standards Files',
+  ];
+
 
   const runAudit = async () => {
     if (!url.trim()) return;
@@ -107,6 +220,15 @@ export default function AuditPage() {
     setComparison(null);
     setScoring(null);
     setRedirectChain([]);
+    setAuditReport('');
+    setAuditedTarget('');
+    setDeepChecks(null);
+    setSupportFiles(null);
+    setDnsPosture(null);
+    setTlsPayload(null);
+    setResourceInventory(null);
+    setSnapshotDiff(null);
+    setStandardsFiles([]);
 
     let targetUrl = url.trim();
     if (!targetUrl.startsWith('http://') && !targetUrl.startsWith('https://')) {
@@ -115,8 +237,10 @@ export default function AuditPage() {
 
     setRunning(true);
 
+    const expectedChecks = scanDepth === 'deep' ? [...auditCheckList, ...deepCheckNames] : auditCheckList;
+
     // Initialize UI checks to pending
-    const initialChecks: AuditCheck[] = auditCheckList.map((name) => ({
+    const initialChecks: AuditCheck[] = expectedChecks.map((name) => ({
       name,
       status: 'pending',
       message: 'Queueing analysis...',
@@ -124,7 +248,7 @@ export default function AuditPage() {
     setChecks(initialChecks);
 
     const controller = new AbortController();
-    const timeoutId = window.setTimeout(() => controller.abort(), 12_000);
+    const timeoutId = window.setTimeout(() => controller.abort(), scanDepth === 'deep' ? 25_000 : 12_000);
 
     try {
       // 1. Fire real parallel audits on Next.js backend
@@ -136,6 +260,7 @@ export default function AuditPage() {
         body: JSON.stringify({
           url: targetUrl,
           baseline: baseline ?? undefined,
+          scanDepth,
         }),
         signal: controller.signal,
       });
@@ -151,6 +276,15 @@ export default function AuditPage() {
         comparison?: AuditComparison | null;
         scoring?: AuditScoring;
         redirectChain?: RedirectHop[];
+        scanDepth?: 'standard' | 'deep';
+        deepChecks?: DeepChecks | null;
+        supportFiles?: SupportFiles;
+        headers?: Record<string, string>;
+        tls?: TlsPayload;
+        dnsPosture?: DnsPosture | null;
+        resourceInventory?: ResourceInventory;
+        snapshotDiff?: SnapshotDiff | null;
+        standardsFiles?: StandardsFile[];
       };
 
       if (!response.ok || !resData.success) {
@@ -161,7 +295,7 @@ export default function AuditPage() {
 
       const realChecks: AuditCheck[] = resData.checks || [];
 
-      const resolvedChecks = auditCheckList.map((name) => {
+      const resolvedChecks = expectedChecks.map((name) => {
         const matchedReal = realChecks.find((rc) => rc.name === name);
         return matchedReal ?? {
           name,
@@ -178,9 +312,27 @@ export default function AuditPage() {
       setComparison(resData.comparison ?? null);
       setScoring(resData.scoring ?? null);
       setRedirectChain(resData.redirectChain || []);
+      setDeepChecks(resData.deepChecks ?? null);
+      setSupportFiles(resData.supportFiles ?? null);
+      setDnsPosture(resData.dnsPosture ?? null);
+      setTlsPayload(resData.tls ?? null);
+      setResourceInventory(resData.resourceInventory ?? null);
+      setSnapshotDiff(resData.snapshotDiff ?? null);
+      setStandardsFiles(resData.standardsFiles ?? []);
       setBaseline({
         score: resData.score ?? 0,
+        hostname: resData.hostname || '',
+        scanDepth: resData.scanDepth === 'deep' ? 'deep' : 'standard',
         findings: (resData.findings || []).map((finding) => ({ id: finding.id })),
+        headers: resData.headers ?? {},
+        redirectChain: resData.redirectChain || [],
+        tls: {
+          protocol: resData.tls?.protocol || '',
+          cipher: resData.tls?.cipher?.name || resData.tls?.cipher?.standardName || '',
+          validTo: resData.tls?.validTo || '',
+        },
+        resourceInventory: { origins: resData.resourceInventory?.origins ?? [] },
+        supportFiles: resData.supportFiles ?? {},
       });
 
       // 3. Compile high-quality, professional Markdown Report
@@ -202,8 +354,9 @@ This professional vulnerability audit was generated by CyberKit Security. The sc
 * **Passed Verifications**: ${passedCount}
 * **Warnings / Recommendations**: ${warnCount}
 * **Vulnerabilities / Failures**: ${failedCount}
+* **Scan Depth**: ${resData.scanDepth === 'deep' ? 'Deep (passive HTML, CSP, TLS expiry, CORS reflection, standards files)' : 'Standard'}
 * **Scoring Model**: ${resData.scoring?.model || 'weighted-subtractive-v1'}
-${resData.comparison ? `* **Score Delta vs Baseline**: ${resData.comparison.scoreDelta >= 0 ? '+' : ''}${resData.comparison.scoreDelta}\n* **Introduced Findings**: ${resData.comparison.introducedCount}\n* **Resolved Findings**: ${resData.comparison.resolvedCount}\n* **Regression Detected**: ${resData.comparison.regression ? 'Yes' : 'No'}` : ''}
+${resData.comparison ? `* **Score Delta vs Baseline**: ${resData.comparison.scoreDelta === null ? 'n/a' : `${resData.comparison.scoreDelta >= 0 ? '+' : ''}${resData.comparison.scoreDelta}`}\n* **Introduced Findings**: ${resData.comparison.introducedCount}\n* **Resolved Findings**: ${resData.comparison.resolvedCount}\n* **Regression Detected**: ${resData.comparison.comparable ? (resData.comparison.regression ? 'Yes' : 'No') : `Not comparable (${resData.comparison.reason || 'baseline mismatch'})`}` : ''}
 
 ---
 
@@ -232,6 +385,36 @@ ${(resData.findings || [])
   )
   .join('\n') || 'No weighted findings were generated.'}
 
+${resData.dnsPosture ? `## DNS Posture
+* **SPF**: ${resData.dnsPosture.spf.join(' | ') || 'missing'}
+* **DMARC**: ${resData.dnsPosture.dmarc || 'missing'}
+* **MX**: ${resData.dnsPosture.mx.join(', ') || 'none'}
+* **CAA**: ${resData.dnsPosture.caa.map((entry) => entry.issue || entry.issuewild || 'unknown').join(', ') || 'none'}
+* **DNSSEC**: ${resData.dnsPosture.dnssec}
+` : ''}
+${resData.tls?.details ? `## TLS Detail
+* **Protocol**: ${resData.tls.protocol}
+* **Cipher**: ${resData.tls.cipher?.name || resData.tls.cipher?.standardName || 'unknown'}
+* **Key size**: ${resData.tls.details.bits ?? 'unknown'} bits${resData.tls.details.keyType ? ` (${resData.tls.details.keyType}${resData.tls.details.minimumKeyBits ? `, min ${resData.tls.details.minimumKeyBits}` : ''})` : ''}
+* **Signature**: ${resData.tls.details.signatureAlgorithm || 'unknown'}
+* **Hostname covered**: ${resData.tls.details.hostnameCovered === null ? `unknown (${resData.tls.details.hostnameError || 'not evaluated'})` : resData.tls.details.hostnameCovered ? 'yes' : 'no'}
+* **OCSP stapling**: ${resData.tls.details.ocspStatus || (resData.tls.details.ocspStapled ? 'stapled' : 'not-stapled')}
+* **Days until expiry**: ${resData.tls.details.daysRemaining ?? 'unknown'}
+` : ''}
+${resData.resourceInventory && resData.resourceInventory.origins.length ? `## External Origins
+${resData.resourceInventory.origins.map((origin) => `* ${origin}`).join('\n')}
+` : ''}
+${resData.standardsFiles && resData.standardsFiles.length ? `## Optional Standards Files
+${resData.standardsFiles.map((entry) => `* ${entry.key}: ${entry.found ? `HTTP ${entry.status}${entry.valid === false ? ' (invalid JSON)' : entry.valid ? ' (parsed)' : ''}` : 'absent'}`).join('\n')}
+` : ''}
+${resData.snapshotDiff ? `## Snapshot Diff
+* **Header changes**: ${resData.snapshotDiff.headerChanges.length}
+* **CSP directive changes**: ${resData.snapshotDiff.cspChanges.length}
+* **Redirect chain changed**: ${resData.snapshotDiff.redirectChanged ? 'yes' : 'no'}
+* **New external origins**: ${resData.snapshotDiff.newOrigins.join(', ') || 'none'}
+* **Removed external origins**: ${resData.snapshotDiff.removedOrigins.join(', ') || 'none'}
+` : ''}
+
 ---
 *Disclaimer: This report was compiled by automated checks. Implement parameters carefully in staging before pushing changes to production.*`;
 
@@ -241,17 +424,18 @@ ${(resData.findings || [])
         target: targetUrl,
         content: reportContent,
         format: 'markdown',
-        toolsUsed: auditCheckList,
+        toolsUsed: expectedChecks,
       });
 
       setAuditReport(reportContent);
+      setAuditedTarget(resData.url || targetUrl);
 
 
     } catch (err: unknown) {
       if (err instanceof DOMException && err.name === 'AbortError') {
         setErrorCode('CLIENT_TIMEOUT');
         setErrorRetryable(true);
-        setErrorMsg('Audit request timed out after 12 seconds.');
+        setErrorMsg(`Audit request timed out after ${scanDepth === 'deep' ? 25 : 12} seconds.`);
       } else {
         setErrorMsg(getErrorMessage(err));
       }
@@ -300,22 +484,32 @@ ${(resData.findings || [])
 
   return (
     <div className="page-shell-tight max-w-5xl space-y-6">
-      <motion.div initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }}>
-        <h1 className="text-2xl font-bold flex items-center gap-3 tracking-tight">
-          <Shield size={24} className="text-cyber-cyan" />
-          Website Security Audit
-        </h1>
-        <p className="text-sm text-muted-foreground mt-1">
-          Run a focused website audit for transport security, response headers, policy coverage, and obvious exposure.
-        </p>
-        <p className="text-xs text-muted-foreground mt-2">
-          The scan performs outbound internet requests against the target, follows only bounded public redirects, and compares each new run against the last successful baseline in this browser session.
-        </p>
-      </motion.div>
+      <motion.header initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} className="audit-hero">
+        <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl border border-[color:var(--accent-border)] bg-[color:var(--accent-soft)] text-cyber-cyan">
+          <Shield size={24} />
+        </div>
+        <div>
+          <p className="app-section-label mb-2">External posture</p>
+          <h1 className="text-3xl font-bold tracking-tight">Website Security Audit</h1>
+          <p className="mt-2 max-w-3xl text-sm leading-6 text-muted-foreground">
+            Evaluate transport security, response headers, policy coverage, and obvious exposure in one bounded workflow.
+          </p>
+        </div>
+      </motion.header>
 
       {/* URL Input Form */}
       <div className="glass-card p-6">
-        <div className="flex flex-col sm:flex-row gap-4">
+        <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <p className="text-sm font-semibold text-foreground">Scan depth</p>
+            <p className="mt-1 text-xs text-muted-foreground">Deep mode adds passive HTML, CSP, TLS expiry, CORS, and standards-file analysis.</p>
+          </div>
+          <div className="tab-bar" role="radiogroup" aria-label="Scan depth">
+            <button type="button" role="radio" aria-checked={scanDepth === 'standard'} onClick={() => setScanDepth('standard')} className={`tab-item ${scanDepth === 'standard' ? 'active' : ''}`}>Standard</button>
+            <button type="button" role="radio" aria-checked={scanDepth === 'deep'} onClick={() => setScanDepth('deep')} className={`tab-item ${scanDepth === 'deep' ? 'active' : ''}`}>Deep scan</button>
+          </div>
+        </div>
+        <div className="flex flex-col gap-4 sm:flex-row">
           <div className="relative flex-1">
             <Globe size={18} className="absolute left-4 top-1/2 -translate-y-1/2 text-muted-foreground" />
             <input
@@ -346,6 +540,12 @@ ${(resData.findings || [])
               </>
             )}
           </button>
+        </div>
+
+        <div className="mt-5 grid gap-3 border-t border-border/70 pt-5 sm:grid-cols-3">
+          <div className="audit-assurance"><strong>Bounded redirects</strong><span>Public HTTP(S) targets only</span></div>
+          <div className="audit-assurance"><strong>Session baseline</strong><span>Compare against the last run</span></div>
+          <div className="audit-assurance"><strong>Actionable output</strong><span>Evidence and remediation steps</span></div>
         </div>
 
         {errorMsg && (
@@ -444,15 +644,20 @@ ${(resData.findings || [])
                 </div>
                 <button
                   onClick={() => {
-                    let targetUrl = url.trim();
-                    if (!targetUrl.startsWith('http://') && !targetUrl.startsWith('https://')) {
-                      targetUrl = 'https://' + targetUrl;
-                    }
+                    // Use the URL that was actually audited: the input field may
+                    // have been edited since the scan finished.
+                    const rawTarget = auditedTarget || url.trim();
+                    const targetUrl =
+                      rawTarget.startsWith('http://') || rawTarget.startsWith('https://')
+                        ? rawTarget
+                        : `https://${rawTarget}`;
                     try {
                       const host = new URL(targetUrl).hostname;
                       exportAuditToPDF(`Audit: ${host}`, targetUrl, auditReport);
-                    } catch {
-                      exportAuditToPDF(`Audit: ${targetUrl}`, targetUrl, auditReport);
+                    } catch (pdfError) {
+                      setErrorMsg(
+                        pdfError instanceof Error ? pdfError.message : 'PDF export failed.'
+                      );
                     }
                   }}
                   className="btn-cyber btn-secondary btn-sm w-full"
@@ -480,26 +685,238 @@ ${(resData.findings || [])
         </motion.section>
       )}
 
+      {deepChecks && (
+        <section className="glass-card p-6" aria-labelledby="deep-scan-heading">
+          <div className="flex flex-wrap items-start justify-between gap-3">
+            <div>
+              <p className="app-section-label mb-2">Passive deep inspection</p>
+              <h2 id="deep-scan-heading" className="text-lg font-semibold text-foreground">Deep scan coverage</h2>
+              <p className="mt-1 text-xs text-muted-foreground">Additional analysis stays within the submitted origin and does not probe ports or brute-force paths.</p>
+            </div>
+            <span className="badge badge-purple">Deep mode</span>
+          </div>
+          <div className="mt-5 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+            <div className="rounded-xl border border-border bg-black/10 p-4"><p className="text-xs text-muted-foreground">HTML inspected</p><p className="mt-1 font-mono text-lg font-semibold">{deepChecks.htmlBytes.toLocaleString()} B</p></div>
+            <div className="rounded-xl border border-border bg-black/10 p-4"><p className="text-xs text-muted-foreground">Third-party scripts</p><p className="mt-1 font-mono text-lg font-semibold">{deepChecks.thirdPartyScripts.length}</p></div>
+            <div className="rounded-xl border border-border bg-black/10 p-4"><p className="text-xs text-muted-foreground">Sitemap</p><p className="mt-1 text-sm font-semibold">{supportFiles?.sitemap?.found ? (deepChecks.sitemapValid ? 'Valid signal' : 'Needs review') : 'Not found'}</p></div>
+            <div className="rounded-xl border border-border bg-black/10 p-4"><p className="text-xs text-muted-foreground">Change password</p><p className="mt-1 text-sm font-semibold">{supportFiles?.changePassword?.found ? 'Published' : 'Not found'}</p></div>
+          </div>
+          {deepChecks.thirdPartyScripts.length > 0 && (
+            <div className="mt-4 rounded-xl border border-border bg-black/10 p-4">
+              <p className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">External JavaScript inventory</p>
+              <div className="mt-2 space-y-1">
+                {deepChecks.thirdPartyScripts.map((src) => <p key={src} className="break-all font-mono text-xs text-foreground">{src}</p>)}
+              </div>
+            </div>
+          )}
+          {standardsFiles.length > 0 && (
+            <div className="mt-4 rounded-xl border border-border bg-black/10 p-4">
+              <p className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">Optional standards files</p>
+              <dl className="mt-2 space-y-2 text-sm">
+                {standardsFiles.map((entry) => (
+                  <div key={entry.key} className="flex items-start justify-between gap-3">
+                    <dt className="font-mono text-xs text-muted-foreground">{entry.key}</dt>
+                    <dd className={`text-right text-xs font-semibold ${entry.found ? (entry.valid === false ? 'text-status-warn' : 'text-status-pass') : 'text-muted-foreground'}`}>
+                      {entry.found ? `HTTP ${entry.status}${entry.valid === false ? ' · invalid JSON' : entry.valid ? ' · parsed' : ''}` : `absent (${entry.status || 'error'})`}
+                    </dd>
+                  </div>
+                ))}
+              </dl>
+            </div>
+          )}
+        </section>
+      )}
+
+      {(dnsPosture || tlsPayload?.details || resourceInventory) && (
+        <section className="glass-card p-6 space-y-5" aria-labelledby="advanced-inspection-heading">
+          <div>
+            <p className="app-section-label mb-2">Advanced inspection</p>
+            <h2 id="advanced-inspection-heading" className="text-lg font-semibold text-foreground">Posture details</h2>
+            <p className="mt-1 text-xs text-muted-foreground">Collected from the same single origin. No port, path, or subdomain enumeration is performed.</p>
+          </div>
+
+          <div className="grid gap-4 lg:grid-cols-2">
+            {dnsPosture && (
+              <div className="rounded-xl border border-border bg-black/10 p-4">
+                <p className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">DNS mail posture</p>
+                <dl className="mt-3 space-y-2 text-sm">
+                  <div className="flex items-start justify-between gap-3">
+                    <dt className="text-muted-foreground">SPF</dt>
+                    <dd className="break-all text-right font-mono text-xs text-foreground">{dnsPosture.spf.join(' | ') || 'missing'}</dd>
+                  </div>
+                  <div className="flex items-start justify-between gap-3">
+                    <dt className="text-muted-foreground">DMARC</dt>
+                    <dd className="break-all text-right font-mono text-xs text-foreground">{dnsPosture.dmarc || 'missing'}</dd>
+                  </div>
+                  <div className="flex items-start justify-between gap-3">
+                    <dt className="text-muted-foreground">MX</dt>
+                    <dd className="break-all text-right font-mono text-xs text-foreground">{dnsPosture.mx.join(', ') || 'none'}</dd>
+                  </div>
+                  <div className="flex items-start justify-between gap-3">
+                    <dt className="text-muted-foreground">CAA</dt>
+                    <dd className="break-all text-right font-mono text-xs text-foreground">{dnsPosture.caa.map((entry) => entry.issue || entry.issuewild || 'unknown').join(', ') || 'none'}</dd>
+                  </div>
+                  <div className="flex items-start justify-between gap-3">
+                    <dt className="text-muted-foreground">DNSSEC</dt>
+                    <dd className="text-right text-xs text-foreground">not verifiable here</dd>
+                  </div>
+                </dl>
+              </div>
+            )}
+
+            {tlsPayload?.details && (
+              <div className="rounded-xl border border-border bg-black/10 p-4">
+                <p className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">TLS certificate matrix</p>
+                <dl className="mt-3 space-y-2 text-sm">
+                  <div className="flex items-start justify-between gap-3">
+                    <dt className="text-muted-foreground">Protocol / cipher</dt>
+                    <dd className="break-all text-right font-mono text-xs text-foreground">{tlsPayload.protocol} / {tlsPayload.cipher?.name || tlsPayload.cipher?.standardName || 'unknown'}</dd>
+                  </div>
+                  <div className="flex items-start justify-between gap-3">
+                    <dt className="text-muted-foreground">Key / signature</dt>
+                    <dd className="text-right font-mono text-xs text-foreground">
+                      {tlsPayload.details.bits ?? 'n/a'} bit{tlsPayload.details.keyType ? ` ${tlsPayload.details.keyType}` : ''} / {tlsPayload.details.signatureAlgorithm || 'unknown'}
+                    </dd>
+                  </div>
+                  <div className="flex items-start justify-between gap-3">
+                    <dt className="text-muted-foreground">Hostname covered</dt>
+                    <dd className={`text-right text-xs font-semibold ${tlsPayload.details.hostnameCovered === null ? 'text-muted-foreground' : tlsPayload.details.hostnameCovered ? 'text-status-pass' : 'text-status-fail'}`}>
+                      {tlsPayload.details.hostnameCovered === null ? 'unknown' : tlsPayload.details.hostnameCovered ? 'yes' : 'no'}
+                    </dd>
+                  </div>
+                  <div className="flex items-start justify-between gap-3">
+                    <dt className="text-muted-foreground">OCSP stapling</dt>
+                    <dd className="text-right text-xs text-foreground">{tlsPayload.details.ocspStatus || (tlsPayload.details.ocspStapled ? 'stapled' : 'not-stapled')}</dd>
+                  </div>
+                  <div className="flex items-start justify-between gap-3">
+                    <dt className="text-muted-foreground">Expires in</dt>
+                    <dd className="text-right font-mono text-xs text-foreground">{tlsPayload.details.daysRemaining ?? 'unknown'} day(s)</dd>
+                  </div>
+                  <div className="flex items-start justify-between gap-3">
+                    <dt className="text-muted-foreground">SAN</dt>
+                    <dd className="break-all text-right font-mono text-xs text-foreground">{tlsPayload.details.subjectAltNames.slice(0, 6).join(', ') || 'none'}</dd>
+                  </div>
+                </dl>
+              </div>
+            )}
+          </div>
+
+          {resourceInventory && (
+            <div className="rounded-xl border border-border bg-black/10 p-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <p className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">Resource inventory</p>
+                <span className="text-xs text-muted-foreground">SRI {resourceInventory.sri.covered}/{resourceInventory.sri.eligible}</span>
+              </div>
+              <div className="mt-3 grid gap-3 sm:grid-cols-2 lg:grid-cols-4 text-sm">
+                <div><p className="text-xs text-muted-foreground">External origins</p><p className="font-mono text-lg font-semibold text-foreground">{resourceInventory.origins.length}</p></div>
+                <div><p className="text-xs text-muted-foreground">Scripts</p><p className="font-mono text-lg font-semibold text-foreground">{resourceInventory.scripts.length}</p></div>
+                <div><p className="text-xs text-muted-foreground">Stylesheets</p><p className="font-mono text-lg font-semibold text-foreground">{resourceInventory.stylesheets.length}</p></div>
+                <div><p className="text-xs text-muted-foreground">Iframes</p><p className="font-mono text-lg font-semibold text-foreground">{resourceInventory.iframes.length}</p></div>
+              </div>
+              {resourceInventory.origins.length > 0 && (
+                <div className="mt-3 flex flex-wrap gap-2">
+                  {resourceInventory.origins.slice(0, 20).map((origin) => (
+                    <span key={origin} className="rounded-lg border border-border bg-surface px-3 py-1 font-mono text-xs text-foreground">{origin}</span>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+        </section>
+      )}
+
+      {snapshotDiff && (
+        <section className="glass-card p-6 space-y-4" aria-labelledby="snapshot-diff-heading">
+          <div>
+            <p className="app-section-label mb-2">Regression diff</p>
+            <h2 id="snapshot-diff-heading" className="text-lg font-semibold text-foreground">Snapshot changes since baseline</h2>
+            <p className="mt-1 text-xs text-muted-foreground">Compares headers, CSP directives, redirects, TLS, external origins, and standards files between runs.</p>
+          </div>
+          <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4 text-sm">
+            <div className="rounded-lg border border-border bg-surface p-3"><p className="text-xs text-muted-foreground">Header changes</p><p className="font-mono text-lg font-semibold text-foreground">{snapshotDiff.headerChanges.length}</p></div>
+            <div className="rounded-lg border border-border bg-surface p-3"><p className="text-xs text-muted-foreground">CSP changes</p><p className="font-mono text-lg font-semibold text-foreground">{snapshotDiff.cspChanges.length}</p></div>
+            <div className="rounded-lg border border-border bg-surface p-3"><p className="text-xs text-muted-foreground">Redirect changed</p><p className="text-sm font-semibold text-foreground">{snapshotDiff.redirectChanged ? 'yes' : 'no'}</p></div>
+            <div className="rounded-lg border border-border bg-surface p-3"><p className="text-xs text-muted-foreground">Origin delta</p><p className="font-mono text-sm font-semibold text-foreground">+{snapshotDiff.newOrigins.length} / -{snapshotDiff.removedOrigins.length}</p></div>
+          </div>
+          {snapshotDiff.headerChanges.length > 0 && (
+            <div className="rounded-xl border border-border bg-black/10 p-4">
+              <p className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">Header transitions</p>
+              <div className="mt-2 space-y-2">
+                {snapshotDiff.headerChanges.map((change) => (
+                  <div key={change.header} className="text-xs">
+                    <p className="font-mono font-semibold text-foreground">{change.header}</p>
+                    <p className="mt-1 break-all text-status-fail">- {change.before ?? '(absent)'}</p>
+                    <p className="mt-1 break-all text-status-pass">+ {change.after ?? '(absent)'}</p>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+          {snapshotDiff.cspChanges.length > 0 && (
+            <div className="rounded-xl border border-border bg-black/10 p-4">
+              <p className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">CSP directive transitions</p>
+              <div className="mt-2 space-y-2">
+                {snapshotDiff.cspChanges.map((change) => (
+                  <div key={change.directive} className="text-xs">
+                    <p className="font-mono font-semibold text-foreground">{change.directive}</p>
+                    <p className="mt-1 break-all text-status-fail">- {change.before ?? '(absent)'}</p>
+                    <p className="mt-1 break-all text-status-pass">+ {change.after ?? '(absent)'}</p>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+          {(snapshotDiff.newOrigins.length > 0 || snapshotDiff.removedOrigins.length > 0) && (
+            <div className="rounded-xl border border-border bg-black/10 p-4">
+              <p className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">Origin transitions</p>
+              <div className="mt-2 space-y-1 font-mono text-xs">
+                {snapshotDiff.newOrigins.map((origin) => <p key={origin} className="break-all text-status-warn">+ {origin}</p>)}
+                {snapshotDiff.removedOrigins.map((origin) => <p key={origin} className="break-all text-muted-foreground">- {origin}</p>)}
+              </div>
+            </div>
+          )}
+          {snapshotDiff.supportFiles.length > 0 && (
+            <div className="rounded-xl border border-border bg-black/10 p-4">
+              <p className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">Standards file transitions</p>
+              <div className="mt-2 space-y-1 font-mono text-xs">
+                {snapshotDiff.supportFiles.map((entry) => (
+                  <p key={entry.key} className={entry.changed ? 'break-all text-status-warn' : 'break-all text-muted-foreground'}>
+                    {entry.key}: {entry.beforeStatus ?? '(absent)'} → {entry.afterStatus}
+                  </p>
+                ))}
+              </div>
+            </div>
+          )}
+        </section>
+      )}
+
       {comparison && (
         <div className="glass-card p-6 space-y-3">
-          <div className="flex items-center justify-between gap-3">
+          <div className="flex flex-wrap items-center justify-between gap-3">
             <h2 className="text-lg font-semibold text-foreground">Baseline Comparison</h2>
-            <span
-              className={`text-xs font-medium uppercase px-2 py-1 rounded border ${
-                comparison.regression
-                  ? 'bg-status-fail/5 border-status-fail/20 text-status-fail'
-                  : 'bg-status-pass/5 border-status-pass/20 text-status-pass'
-              }`}
-            >
-              {comparison.regression ? 'Regression' : 'No Regression'}
-            </span>
+            <div className="flex items-center gap-2">
+              {!comparison.comparable && (
+                <span className="rounded border border-border bg-surface px-2 py-1 text-xs font-medium uppercase text-muted-foreground">Not comparable</span>
+              )}
+              <span
+                className={`text-xs font-medium uppercase px-2 py-1 rounded border ${
+                  !comparison.comparable || comparison.regression
+                    ? 'bg-status-fail/5 border-status-fail/20 text-status-fail'
+                    : 'bg-status-pass/5 border-status-pass/20 text-status-pass'
+                }`}
+              >
+                {!comparison.comparable ? 'Check inputs' : comparison.regression ? 'Regression' : 'No Regression'}
+              </span>
+            </div>
           </div>
+          {comparison.comparable === false && comparison.reason && (
+            <p className="rounded-lg border border-border bg-surface px-3 py-2 text-xs text-muted-foreground">{comparison.reason}</p>
+          )}
           <div className="grid gap-3 sm:grid-cols-3 text-sm">
             <div className="rounded-lg border border-border bg-surface p-3">
               <div className="text-sm text-muted-foreground">Score Delta</div>
-              <div className={comparison.scoreDelta < 0 ? 'text-status-fail font-semibold' : 'text-status-pass font-semibold'}>
-                {comparison.scoreDelta >= 0 ? '+' : ''}
-                {comparison.scoreDelta}
+              <div className={`${comparison.scoreDelta !== null && comparison.scoreDelta < 0 ? 'text-status-fail' : 'text-status-pass'} font-semibold`}>
+                {comparison.scoreDelta === null ? 'n/a' : `${comparison.scoreDelta >= 0 ? '+' : ''}${comparison.scoreDelta}`}
               </div>
             </div>
             <div className="rounded-lg border border-border bg-surface p-3">
@@ -511,6 +928,11 @@ ${(resData.findings || [])
               <div className="font-semibold text-foreground">{comparison.resolvedCount}</div>
             </div>
           </div>
+          {(comparison.target?.matches === false || comparison.depth?.matches === false) && (
+            <p className="text-xs text-muted-foreground">
+              Baseline target: {comparison.target?.baseline || 'unknown'} · current: {comparison.target?.current || 'unknown'} · depth: {comparison.depth?.baseline || 'unknown'} → {comparison.depth?.current || 'unknown'}
+            </p>
+          )}
         </div>
       )}
 

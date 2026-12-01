@@ -324,6 +324,7 @@ function installTlsMock(overrides: {
   bits?: number;
   sigalg?: string;
   selfSigned?: boolean;
+  san?: string;
 }) {
   const originalLookup = dns.promises.lookup;
   const originalTlsConnect = tls.connect;
@@ -350,8 +351,9 @@ function installTlsMock(overrides: {
       serialNumber: 'AB12CD34',
       fingerprint: 'AA:BB',
       fingerprint256: 'AA:BB:CC',
-      subjectaltname: 'DNS:example.com',
+      subjectaltname: overrides.san ?? 'DNS:example.com',
       bits: overrides.bits ?? 2048,
+      modulus: 'AB12CD34',
       sigalg: overrides.sigalg ?? 'RSA-SHA256',
       infoAccess: { OCSP: ['http://ocsp.example.com'] },
       ca: false,
@@ -850,5 +852,376 @@ test('cve route fails when the required NVD provider is unavailable', async () =
     assert.equal(typeof data.errorCode, 'string');
   } finally {
     globalThis.fetch = originalFetch;
+  }
+});
+
+// ══════════ /api/audit deep scan ══════════
+
+/**
+ * Stubs the resolver so deep-mode TXT/MX/CAA lookups never reach the network.
+ * Without this the suite would issue real DNS queries for `.example.com` names.
+ */
+function installDnsMock(overrides: {
+  a?: string[];
+  aaaa?: string[];
+  txt?: string[][];
+  dmarc?: string[][];
+  mx?: Array<{ exchange: string; priority: number }>;
+  caa?: Array<{ critical?: number; issue?: string; issuewild?: string }>;
+} = {}) {
+  const originalResolve4 = dns.promises.resolve4;
+  const originalResolve6 = dns.promises.resolve6;
+  const originalResolveTxt = dns.promises.resolveTxt;
+  const originalResolveMx = dns.promises.resolveMx;
+  const originalResolveCaa = dns.promises.resolveCaa;
+
+  dns.promises.resolve4 = (async () => overrides.a ?? ['93.184.216.34']) as unknown as typeof dns.promises.resolve4;
+  dns.promises.resolve6 = (async () => overrides.aaaa ?? []) as unknown as typeof dns.promises.resolve6;
+  dns.promises.resolveTxt = (async (name: string) =>
+    name.startsWith('_dmarc.') ? overrides.dmarc ?? [] : overrides.txt ?? []) as unknown as typeof dns.promises.resolveTxt;
+  dns.promises.resolveMx = (async () => overrides.mx ?? []) as unknown as typeof dns.promises.resolveMx;
+  dns.promises.resolveCaa = (async () => overrides.caa ?? []) as unknown as typeof dns.promises.resolveCaa;
+
+  return () => {
+    dns.promises.resolve4 = originalResolve4;
+    dns.promises.resolve6 = originalResolve6;
+    dns.promises.resolveTxt = originalResolveTxt;
+    dns.promises.resolveMx = originalResolveMx;
+    dns.promises.resolveCaa = originalResolveCaa;
+  };
+}
+
+test('audit route deep scan adds passive HTML, standards-file, and CORS findings', async () => {
+  const restoreDns = installDnsMock({
+    txt: [['v=spf1 include:_spf.example.com', ' +all']],
+    dmarc: [['v=DMARC1; p=none; rua=mailto:dmarc@example.com']],
+    mx: [{ exchange: 'mail.example.com', priority: 10 }],
+  });
+  const restoreTls = installTlsMock({ san: 'DNS:audit-deep.example.com' });
+  const mocks = installHttpMocks((options) => {
+    const path = String(options.path || '/');
+    const method = String(options.method || 'GET');
+    const origin = outgoingHeader(options, 'origin');
+
+    if (method === 'OPTIONS') {
+      // Reflecting the hostile origin exercises the deep CORS reflection rule.
+      return {
+        statusCode: 204,
+        statusMessage: 'No Content',
+        headers: origin
+          ? {
+              'access-control-allow-origin': origin,
+              'access-control-allow-credentials': 'true',
+            }
+          : {},
+      };
+    }
+    if (path === '/sitemap.xml') {
+      return { body: '<?xml version="1.0"?><urlset></urlset>' };
+    }
+    if (path === '/.well-known/change-password') {
+      return { statusCode: 302, statusMessage: 'Found', body: '' };
+    }
+    if (path === '/robots.txt' || path === '/.well-known/security.txt') {
+      return { statusCode: 404, statusMessage: 'Not Found', body: '' };
+    }
+    return {
+      headers: {
+        'content-type': 'text/html; charset=utf-8',
+        'content-security-policy': "default-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline' https:",
+        server: 'nginx/1.25.3',
+      },
+      body: [
+        '<html><head>',
+        '<script src="https://cdn.example.org/analytics.js"></script>',
+        '<script>console.log("inline")</script>',
+        '<form action="http://insecure.example.net/login" method="post"></form>',
+        '</head></html>',
+      ].join(''),
+    };
+  });
+
+  try {
+    const response = await auditPost(
+      jsonRequest({ url: 'https://audit-deep.example.com', scanDepth: 'deep' })
+    );
+    const data = await response.json();
+    assert.equal(response.status, 200);
+    assert.equal(data.success, true);
+    assert.equal(data.scanDepth, 'deep');
+
+    const ids = (data.findings as Array<{ id: string }>).map((finding) => finding.id);
+    assert.ok(ids.includes('server-disclosure'), `expected server-disclosure in ${ids.join(', ')}`);
+    assert.ok(ids.includes('third-party-scripts'), `expected third-party-scripts in ${ids.join(', ')}`);
+    assert.ok(ids.includes('insecure-form-action'), `expected insecure-form-action in ${ids.join(', ')}`);
+    assert.ok(ids.includes('csp-unsafe-inline'), `expected csp-unsafe-inline in ${ids.join(', ')}`);
+    assert.ok(
+      ids.includes('cors-reflection-credentials'),
+      `expected cors-reflection-credentials in ${ids.join(', ')}`
+    );
+
+    assert.equal(data.deepChecks.thirdPartyScripts[0], 'https://cdn.example.org/analytics.js');
+    assert.equal(data.deepChecks.sitemapValid, true);
+    assert.equal(data.supportFiles.sitemap.found, true);
+    assert.equal(data.supportFiles.changePassword.status, 302);
+
+    // DNS mail posture is exposed and scored independently from the finding list.
+    assert.deepEqual(data.dnsPosture.spf, ['v=spf1 include:_spf.example.com +all']);
+    assert.match(data.dnsPosture.dmarc, /p=none/);
+    assert.deepEqual(data.dnsPosture.mx, ['mail.example.com']);
+    assert.ok(ids.includes('spf-plus-all'), `expected spf-plus-all in ${ids.join(', ')}`);
+    assert.ok(ids.includes('dmarc-monitor-only'), `expected dmarc-monitor-only in ${ids.join(', ')}`);
+    assert.ok(ids.includes('caa-missing'), `expected caa-missing in ${ids.join(', ')}`);
+
+    // TLS detail matrix and resource inventory are always present in deep mode.
+    assert.equal(typeof data.tls.details.bits, 'number');
+    assert.equal(data.tls.details.hostnameCovered, true);
+    assert.ok(data.resourceInventory.origins.includes('https://cdn.example.org'));
+    assert.equal(data.resourceInventory.sri.eligible > 0, true);
+    assert.equal(data.resourceInventory.sri.covered, 0);
+    assert.ok(ids.includes('sri-coverage-gap') || ids.includes('sri-missing'));
+    assert.equal(Array.isArray(data.standardsFiles), true);
+    assert.equal(data.standardsFiles.length, 4);
+    // The response summarizes each file; raw bodies stay on the server.
+    const standardsEntry = data.standardsFiles[0];
+    assert.deepEqual(Object.keys(standardsEntry).sort(), ['found', 'key', 'status', 'url', 'valid']);
+    assert.equal('text' in standardsEntry, false);
+    assert.equal(data.snapshotDiff, null);
+  } finally {
+    mocks.restore();
+    restoreTls();
+    restoreDns();
+  }
+});
+
+test('audit route standard scan omits deep-only analysis', async () => {
+  const restoreDns = installDnsMock();
+  const restoreTls = installTlsMock({});
+  const observed: string[] = [];
+  const mocks = installHttpMocks((options) => {
+    observed.push(`${String(options.method || 'GET')} ${String(options.path || '/')}`);
+    return {
+      statusCode: 404,
+      statusMessage: 'Not Found',
+      headers: { 'content-type': 'text/html; charset=utf-8' },
+      body: '<html></html>',
+    };
+  });
+
+  try {
+    const response = await auditPost(jsonRequest({ url: 'https://audit-standard.example.com' }));
+    const data = await response.json();
+    assert.equal(data.success, true);
+    assert.equal(data.scanDepth, 'standard');
+    assert.equal(data.deepChecks, null);
+    assert.equal(data.dnsPosture, null);
+    assert.deepEqual(data.resourceInventory.origins, []);
+    // The endpoint must not grow the outbound footprint in standard mode.
+    assert.equal(observed.some((entry) => entry.includes('/sitemap.xml')), false);
+    assert.equal(observed.some((entry) => entry.startsWith('OPTIONS')), false);
+    assert.equal(observed.some((entry) => entry.includes('manifest.webmanifest')), false);
+  } finally {
+    mocks.restore();
+    restoreTls();
+    restoreDns();
+  }
+});
+
+test('audit route deep scan flags a certificate that does not cover the hostname', async () => {
+  const restoreDns = installDnsMock();
+  // The fixture certificate only lists SAN DNS:example.com.
+  const restoreTls = installTlsMock({});
+  const mocks = installHttpMocks(() => ({
+    statusCode: 404,
+    statusMessage: 'Not Found',
+    headers: { 'content-type': 'text/html; charset=utf-8' },
+    body: '<html></html>',
+  }));
+
+  try {
+    const response = await auditPost(
+      jsonRequest({ url: 'https://audit-sanmismatch.example.com', scanDepth: 'deep' })
+    );
+    const data = await response.json();
+    const ids = (data.findings as Array<{ id: string }>).map((finding) => finding.id);
+    assert.ok(ids.includes('tls-hostname-mismatch'), `expected tls-hostname-mismatch in ${ids.join(', ')}`);
+    assert.equal(data.tls.details.hostnameCovered, false);
+  } finally {
+    mocks.restore();
+    restoreTls();
+    restoreDns();
+  }
+});
+
+test('audit route deep scan reports invalid well-known JSON and weak TLS signatures', async () => {
+  const restoreDns = installDnsMock();
+  const restoreTls = installTlsMock({ sigalg: 'sha1WithRSAEncryption', bits: 1024 });
+  const mocks = installHttpMocks((options) => {
+    const path = String(options.path || '/');
+    if (path === '/.well-known/assetlinks.json') {
+      return { headers: { 'content-type': 'application/json' }, body: 'not-json' };
+    }
+    if (path === '/manifest.webmanifest') {
+      return { headers: { 'content-type': 'application/manifest+json' }, body: '{"name":"Example"}' };
+    }
+    return {
+      statusCode: 404,
+      statusMessage: 'Not Found',
+      headers: { 'content-type': 'text/html; charset=utf-8' },
+      body: '<html></html>',
+    };
+  });
+
+  try {
+    const response = await auditPost(
+      jsonRequest({ url: 'https://audit-weakcert.example.com', scanDepth: 'deep' })
+    );
+    const data = await response.json();
+    const ids = (data.findings as Array<{ id: string }>).map((finding) => finding.id);
+    assert.ok(ids.includes('tls-weak-signature'), `expected tls-weak-signature in ${ids.join(', ')}`);
+    assert.ok(ids.includes('tls-weak-key'), `expected tls-weak-key in ${ids.join(', ')}`);
+    assert.ok(
+      ids.includes('standards-file-invalid-json'),
+      `expected standards-file-invalid-json in ${ids.join(', ')}`
+    );
+    const manifest = (data.standardsFiles as Array<{ key: string; status: number }>).find(
+      (entry) => entry.key === 'manifest'
+    );
+    assert.equal(manifest?.status, 200);
+  } finally {
+    mocks.restore();
+    restoreTls();
+    restoreDns();
+  }
+});
+
+test('audit route deep scan compares the snapshot against a supplied baseline', async () => {
+  const restoreDns = installDnsMock();
+  const restoreTls = installTlsMock({});
+  const mocks = installHttpMocks((options) => {
+    const path = String(options.path || '/');
+    if (path === '/robots.txt' || path === '/.well-known/security.txt') {
+      return { statusCode: 404, statusMessage: 'Not Found', body: '' };
+    }
+    return {
+      headers: {
+        'content-type': 'text/html; charset=utf-8',
+        'content-security-policy': "default-src 'self'; script-src 'self'",
+        'x-frame-options': 'DENY',
+      },
+      body: '<html><head><script src="https://new.cdn.example/legacy.js"></script></head></html>',
+    };
+  });
+
+  const baseline = {
+    score: 90,
+    findings: [{ id: 'csp-missing', severity: 'high' }],
+    headers: {
+      'content-type': 'text/html; charset=utf-8',
+      'content-security-policy': "default-src 'self'; script-src 'self' 'unsafe-inline'",
+    },
+    redirectChain: [],
+    tls: { protocol: 'TLSv1.2', cipher: 'ECDHE-RSA-AES128-GCM-SHA256', validTo: '2028-01-01T00:00:00.000Z' },
+    resourceInventory: { origins: ['https://old.cdn.example'] },
+    supportFiles: { robots: { status: 200, found: true } },
+  };
+
+  try {
+    const response = await auditPost(
+      jsonRequest({ url: 'https://audit-baseline.example.com', scanDepth: 'deep', baseline })
+    );
+    const data = await response.json();
+    assert.equal(response.status, 200);
+
+    const diff = data.snapshotDiff;
+    assert.ok(diff, 'expected snapshotDiff in the response');
+    const headers = (diff.headerChanges as Array<{ header: string; before: string | null; after: string | null }>).map(
+      (change) => change.header
+    );
+    assert.ok(headers.includes('x-frame-options'), `expected x-frame-options in ${headers.join(', ')}`);
+    const directives = (diff.cspChanges as Array<{ directive: string }>).map((change) => change.directive);
+    assert.ok(directives.includes('script-src'), `expected script-src in ${directives.join(', ')}`);
+    assert.ok(diff.newOrigins.includes('https://new.cdn.example'));
+    assert.ok(diff.removedOrigins.includes('https://old.cdn.example'));
+    assert.equal(diff.tls.protocol.before, 'TLSv1.2');
+    assert.equal(diff.tls.protocol.after, 'TLSv1.3');
+    const robots = (diff.supportFiles as Array<{ key: string; changed: boolean }>).find(
+      (entry) => entry.key === 'robots'
+    );
+    assert.equal(robots?.changed, true);
+    assert.equal(data.comparison.resolvedCount, 1);
+    // A baseline without target/depth metadata is still comparable, and says so explicitly.
+    assert.equal(data.comparison.comparable, true);
+    assert.equal(data.comparison.target.matches, null);
+    assert.equal(data.comparison.depth.matches, null);
+  } finally {
+    mocks.restore();
+    restoreTls();
+    restoreDns();
+  }
+});
+
+test('audit route refuses to call a baseline regression when target or depth differ', async () => {
+  const restoreDns = installDnsMock();
+  const restoreTls = installTlsMock({});
+  const mocks = installHttpMocks(() => ({
+    headers: { 'content-type': 'text/html; charset=utf-8' },
+    body: '<html></html>',
+  }));
+
+  const baseline = {
+    score: 99,
+    hostname: 'someone-else.example.net',
+    scanDepth: 'standard',
+    findings: [{ id: 'csp-missing', severity: 'critical' }],
+    headers: { 'content-type': 'text/html; charset=utf-8' },
+    redirectChain: [],
+    resourceInventory: { origins: [] },
+    supportFiles: {},
+  };
+
+  try {
+    const response = await auditPost(
+      jsonRequest({ url: 'https://audit-incomparable.example.com', scanDepth: 'deep', baseline })
+    );
+    const data = await response.json();
+    assert.equal(response.status, 200);
+    assert.equal(data.comparison.comparable, false);
+    assert.equal(data.comparison.regression, false);
+    assert.equal(data.comparison.target.matches, false);
+    assert.equal(data.comparison.depth.matches, false);
+    assert.match(String(data.comparison.reason), /different target/i);
+    // Findings are still listed; they are just labelled informational by the comparison.
+    assert.ok(Array.isArray(data.comparison.introduced));
+  } finally {
+    mocks.restore();
+    restoreTls();
+    restoreDns();
+  }
+});
+
+test('audit route flags a certificate that expires within 30 days', async () => {
+  const soon = new Date(Date.now() + 5 * 86_400_000).toUTCString();
+  const restoreDns = installDnsMock();
+  const restoreTls = installTlsMock({ validTo: soon });
+  const mocks = installHttpMocks(() => ({
+    statusCode: 404,
+    statusMessage: 'Not Found',
+    headers: { 'content-type': 'text/html; charset=utf-8' },
+    body: '<html></html>',
+  }));
+
+  try {
+    const response = await auditPost(jsonRequest({ url: 'https://audit-expiring.example.com' }));
+    const data = await response.json();
+    const ids = (data.findings as Array<{ id: string }>).map((finding) => finding.id);
+    assert.ok(
+      ids.includes('certificate-expiring-soon'),
+      `expected certificate-expiring-soon in ${ids.join(', ')}`
+    );
+  } finally {
+    mocks.restore();
+    restoreTls();
+    restoreDns();
   }
 });

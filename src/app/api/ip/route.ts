@@ -1,7 +1,6 @@
 import { NextResponse } from 'next/server';
 import net from 'net';
 import {
-  assertPublicHostname,
   cachedJson,
   consumeRateLimit,
   errorResponse,
@@ -125,7 +124,7 @@ export async function POST(request: Request) {
     }
 
     const query = normalizeHostname(body.ipOrDomain);
-    const resolvedAddresses = net.isIP(query) ? await resolveAndBlockPrivateIp(query) : await resolveAndBlockPrivateIp(await assertPublicHostname(query));
+    const resolvedAddresses = await resolveAndBlockPrivateIp(query);
     const resolvedIp = resolvedAddresses[0];
 
     const rate = await consumeRateLimit(request, query, {

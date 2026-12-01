@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useMemo, useState, type ElementType } from 'react';
+import { useEffect, useMemo, useState, type ElementType, type FocusEvent, type KeyboardEvent } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { motion } from 'framer-motion';
@@ -22,6 +22,7 @@ import {
   priorityWorkspaces,
   searchWorkspaceNavigation,
 } from '@/lib/tools/workspace-navigation';
+import { formatDate } from '@/lib/utils/datetime';
 
 interface GoalEntry {
   title: string;
@@ -95,54 +96,82 @@ const fadeUp = {
 export default function Dashboard() {
   const router = useRouter();
   const [searchQuery, setSearchQuery] = useState('');
-  const [isSearchFocused, setIsSearchFocused] = useState(false);
+  const [isSearchOpen, setIsSearchOpen] = useState(false);
   const { entries, loadFromStorage } = useHistoryStore();
   const searchResults = useMemo(
     () => (searchQuery.trim() ? searchWorkspaceNavigation(searchQuery).slice(0, 8) : []),
     [searchQuery]
   );
-  const showSearch = isSearchFocused && searchQuery.trim().length > 0;
+  const showSearch = isSearchOpen && searchQuery.trim().length > 0;
 
   useEffect(() => {
     loadFromStorage();
   }, [loadFromStorage]);
 
+  const handleSearchKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
+    if (event.key === 'Escape' && isSearchOpen) {
+      event.preventDefault();
+      setIsSearchOpen(false);
+    }
+  };
+
+  /**
+   * Keeps the result list open while focus moves into it, so the dropdown can be
+   * reached with the keyboard. A blur timer would close it mid-Tab.
+   */
+  const handleSearchBlur = (event: FocusEvent<HTMLDivElement>) => {
+    if (!event.currentTarget.contains(event.relatedTarget as Node | null)) {
+      setIsSearchOpen(false);
+    }
+  };
+
   return (
-    <div className="page-shell space-y-10">
-      <motion.header {...fadeUp} transition={{ duration: 0.4 }} className="space-y-5 py-4 text-center">
-        <div className="mx-auto flex w-fit items-center gap-2 rounded-full border border-cyber-cyan/15 bg-cyber-cyan/8 px-3 py-1.5 text-xs text-cyber-cyan">
-          <Sparkles size={13} />
-          Stealth Console workspace system
-        </div>
-        <div>
-          <h1 className="text-2xl font-bold md:text-4xl">
-            Analyst-first <span className="gradient-text">security workspace</span>
-          </h1>
-          <p className="mx-auto mt-3 max-w-2xl text-sm leading-6 text-muted-foreground md:text-base">
-            A quieter interface for focused investigation, audit work, and local analysis. Start from the task, then move into the exact panel you need.
-          </p>
+    <div className="page-shell space-y-9">
+      <motion.header {...fadeUp} transition={{ duration: 0.4 }} className="dashboard-hero">
+        <div className="space-y-4">
+          <div className="flex w-fit items-center gap-2 rounded-full border border-cyber-cyan/15 bg-cyber-cyan/8 px-3 py-1.5 text-xs text-cyber-cyan">
+            <Sparkles size={13} />
+            Analyst workspace
+          </div>
+          <div>
+            <h1 className="max-w-3xl text-3xl font-bold leading-tight md:text-5xl">
+              What do you need to <span className="gradient-text">investigate?</span>
+            </h1>
+            <p className="mt-3 max-w-2xl text-sm leading-6 text-muted-foreground md:text-base">
+              Start with an outcome. CyberKit routes you to a focused workflow while keeping sensitive analysis local by default.
+            </p>
+          </div>
         </div>
 
-        <div className="relative mx-auto max-w-xl text-left">
-          <Search size={16} className="absolute left-4 top-1/2 -translate-y-1/2 text-muted-foreground" />
+        <div className="relative w-full text-left lg:max-w-md" onBlur={handleSearchBlur} onKeyDown={handleSearchKeyDown}>
+          <Search size={16} className="absolute left-4 top-1/2 -translate-y-1/2 text-muted-foreground" aria-hidden="true" />
           <input
             value={searchQuery}
             onChange={(event) => setSearchQuery(event.target.value)}
-            onFocus={() => setIsSearchFocused(true)}
-            onBlur={() => window.setTimeout(() => setIsSearchFocused(false), 150)}
+            onFocus={() => setIsSearchOpen(true)}
             placeholder="Jump to a workflow, workspace, or tool"
             aria-label="Jump to a workflow, workspace, or tool"
+            aria-expanded={showSearch}
+            aria-controls="dashboard-search-results"
+            role="combobox"
+            aria-autocomplete="list"
             className="input-cyber py-3 pl-12 pr-4 text-sm"
           />
           {showSearch && (
-            <div className="glass-card absolute z-20 mt-2 w-full overflow-hidden border border-[color:var(--accent-border)] py-2 shadow-[0_20px_60px_rgba(0,0,0,0.4)]">
+            <div
+              id="dashboard-search-results"
+              className="glass-card absolute z-20 mt-2 w-full overflow-hidden border border-[color:var(--accent-border)] py-2 shadow-[0_20px_60px_rgba(0,0,0,0.4)]"
+            >
               {searchResults.length > 0 ? (
                 searchResults.map((result) => (
                   <button
                     key={`${result.kind}-${result.id}`}
                     type="button"
-                    className="flex w-full items-center gap-3 px-4 py-3 text-left transition-colors hover:bg-surface-hover"
-                    onClick={() => router.push(result.href)}
+                    className="flex w-full items-center gap-3 px-4 py-3 text-left transition-colors hover:bg-surface-hover focus-visible:bg-surface-hover"
+                    onClick={() => {
+                      setIsSearchOpen(false);
+                      router.push(result.href);
+                    }}
                   >
                     <span className="min-w-0 flex-1">
                       <span className="block text-sm font-medium">{result.name}</span>
@@ -154,18 +183,20 @@ export default function Dashboard() {
                   </button>
                 ))
               ) : (
-                <div className="px-4 py-8 text-center text-sm text-muted-foreground">
+                <div className="px-4 py-8 text-center text-sm text-muted-foreground" role="status">
                   No workspace or capability matched &quot;{searchQuery}&quot;.
                 </div>
               )}
             </div>
           )}
+          <p className="mt-2 px-1 text-xs text-muted-foreground">Search workspaces and individual capability panels.</p>
         </div>
       </motion.header>
 
       <motion.section {...fadeUp} transition={{ duration: 0.4, delay: 0.08 }} aria-labelledby="goal-entry-points">
         <div className="mb-4 flex flex-wrap items-end justify-between gap-2">
           <div>
+            <p className="app-section-label mb-2">Common operations</p>
             <h2 id="goal-entry-points" className="text-xl font-semibold">Choose the job to run</h2>
             <p className="mt-1 text-sm text-muted-foreground">Task-first entry points for the most common security workflows.</p>
           </div>
@@ -201,6 +232,7 @@ export default function Dashboard() {
 
       <motion.section {...fadeUp} transition={{ duration: 0.4, delay: 0.14 }} aria-labelledby="priority-workspaces">
         <div className="mb-4">
+          <p className="app-section-label mb-2">Workspace index</p>
           <h2 id="priority-workspaces" className="text-xl font-semibold">Browse by workspace</h2>
           <p className="mt-1 text-sm text-muted-foreground">Use this when you already know the workflow family and want direct access.</p>
         </div>
@@ -235,7 +267,7 @@ export default function Dashboard() {
                 <Globe2 size={15} className="shrink-0 text-muted-foreground" />
                 <span className="min-w-0 flex-1 truncate text-sm font-medium">{entry.toolName}</span>
                 <span className="text-xs text-muted-foreground">
-                  {new Date(entry.createdAt).toLocaleDateString()}
+                  {formatDate(entry.createdAt)}
                 </span>
               </div>
             ))}

@@ -37,6 +37,24 @@ export const securityLabs: LabDefinition[] = [
     topics: ['Reflected XSS', 'DOM-based XSS', 'Input Sanitization', 'Content Security Policy'],
   },
   {
+    id: 'stored-xss',
+    name: 'Stored XSS Lab',
+    description:
+      'Persist a payload in a simulated guestbook and see why one unsafe write keeps firing for every later visitor, then apply output encoding at render time.',
+    difficulty: 'Intermediate',
+    accentClass: 'border-cyber-blue/30 bg-cyber-blue/10 text-cyber-blue',
+    topics: ['Persistent Payloads', 'Stored XSS', 'Output Encoding', 'Sanitization'],
+  },
+  {
+    id: 'dom-xss',
+    name: 'DOM XSS Lab',
+    description:
+      'Trace a client-side source-to-sink path where location.hash reaches innerHTML, and see why server-side filtering never sees the payload.',
+    difficulty: 'Advanced',
+    accentClass: 'border-cyber-purple/30 bg-cyber-purple/10 text-cyber-purple',
+    topics: ['DOM-based XSS', 'Source to Sink', 'Safe DOM APIs', 'Trusted Types'],
+  },
+  {
     id: 'auth-bypass',
     name: 'Authentication Bypass Lab',
     description:
@@ -44,6 +62,15 @@ export const securityLabs: LabDefinition[] = [
     difficulty: 'Intermediate',
     accentClass: 'border-cyber-cyan/30 bg-cyber-cyan/10 text-cyber-cyan',
     topics: ['Authentication Bypass', 'Login Flaws', 'Prepared Statements'],
+  },
+  {
+    id: 'idor',
+    name: 'IDOR Lab',
+    description:
+      'Request a simulated invoice by identifier and watch an object reference escape its owner, then enforce authorization checks on every lookup.',
+    difficulty: 'Beginner',
+    accentClass: 'border-cyber-green/30 bg-cyber-green/10 text-cyber-green',
+    topics: ['Insecure Direct Object Reference', 'Broken Access Control', 'Ownership Checks'],
   },
   {
     id: 'csrf',

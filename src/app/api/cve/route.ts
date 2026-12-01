@@ -193,7 +193,9 @@ export async function POST(request: Request) {
       totalResults: nvd.totalResults,
       startIndex,
       resultsPerPage,
+      matchedResults: vulnerabilities.length,
       nextStartIndex: startIndex + resultsPerPage < nvd.totalResults ? startIndex + resultsPerPage : null,
+      kevCatalogAvailable: Boolean(kev),
       filters: {
         severity: severityFilter || null,
         kevOnly: Boolean(body.kevOnly),

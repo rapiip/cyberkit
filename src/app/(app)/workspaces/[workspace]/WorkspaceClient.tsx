@@ -29,6 +29,9 @@ export default function WorkspaceClient({ workspace, tools }: WorkspaceClientPro
   // carrying the not-found body.
   const searchParams = useSearchParams();
   const requestedToolId = searchParams.get('tool') ?? undefined;
+  // Palette value commands ("dns example.com") deep link with ?value= so the
+  // panel opens with the target already typed in.
+  const prefillValue = searchParams.get('value') ?? undefined;
 
   const initialTool =
     tools.find((tool) => tool.id === requestedToolId) ??
@@ -37,6 +40,20 @@ export default function WorkspaceClient({ workspace, tools }: WorkspaceClientPro
   const [activeToolId, setActiveToolId] = useState(initialTool?.id ?? '');
   const activeTool = tools.find((tool) => tool.id === activeToolId);
   const Icon = workspaceIcons[workspace.icon as WorkspaceIconName] ?? WORKSPACE_ICON_FALLBACK;
+
+  // Selecting a panel updates the URL without a navigation, so a later
+  // navigation that carries a different ?tool= (command palette, link from
+  // another page) must be reflected in local state instead of being ignored.
+  // Adjusting state during render keeps this synchronous, so the new panel is
+  // painted in the same commit rather than one effect flush later.
+  const [syncedToolId, setSyncedToolId] = useState(requestedToolId);
+  if (requestedToolId !== syncedToolId) {
+    setSyncedToolId(requestedToolId);
+    const requestedTool = requestedToolId
+      ? tools.find((tool) => tool.id === requestedToolId)
+      : undefined;
+    if (requestedTool) setActiveToolId(requestedTool.id);
+  }
 
   const primaryTools = useMemo(
     () => workspace.primaryToolIds
@@ -123,7 +140,7 @@ export default function WorkspaceClient({ workspace, tools }: WorkspaceClientPro
         <>
           <section className="glass-card p-4" aria-labelledby="capability-panels-heading">
             <div className="mb-3">
-              <h2 id="capability-panels-heading" className="text-sm font-semibold">
+        <h2 id="capability-panels-heading" className="text-sm font-semibold">
                 Capability panels
               </h2>
               <p className="mt-1 text-xs text-muted-foreground">
@@ -213,7 +230,12 @@ export default function WorkspaceClient({ workspace, tools }: WorkspaceClientPro
                   <span className="badge badge-green">{activeTool.testCoverage.status} tests</span>
                 </div>
               </div>
-              <ToolRunner key={activeTool.id} tool={activeTool} workspaceId={workspace.id} />
+              <ToolRunner
+                key={`${activeTool.id}:${prefillValue ?? ''}`}
+                tool={activeTool}
+                workspaceId={workspace.id}
+                prefillValue={prefillValue}
+              />
 
               <div className="mt-6">
                 <WorkspaceReportPanel workspace={workspace} />

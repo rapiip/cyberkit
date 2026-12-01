@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useEffect, useState, useSyncExternalStore } from 'react';
 import { motion } from 'framer-motion';
 import { Settings, Trash2, Download, Upload, Info, Cloud, CloudDownload, CloudUpload, Eye, EyeOff } from 'lucide-react';
 import {
@@ -10,26 +10,56 @@ import {
   useReportsStore,
   validateImportedCyberKitData,
 } from '@/lib/store';
+import { formatDateTime } from '@/lib/utils/datetime';
 import {
   decryptSyncData,
   encryptSyncData,
   type EncryptedSyncEnvelope,
 } from '@/lib/security/cloud-sync';
+import { downloadJsonFile } from '@/lib/utils/download';
+import {
+  getLastSyncedAtSnapshot,
+  getServerLastSyncedAtSnapshot,
+  subscribeLastSyncedAt,
+  writeLastSyncedAt,
+} from '@/lib/store/last-synced';
 
-const LAST_SYNCED_STORAGE_KEY = 'cyberkit:lastSyncedAt';
+const SYNC_WRITE_TOKEN_STORAGE_PREFIX = 'cyberkit:syncWriteToken:v1:';
+
+function storedWriteToken(syncId: string) {
+  const normalized = syncId.trim();
+  if (typeof window === 'undefined' || normalized.length < 8) return '';
+  try {
+    return localStorage.getItem(`${SYNC_WRITE_TOKEN_STORAGE_PREFIX}${normalized}`) || '';
+  } catch {
+    return '';
+  }
+}
+
+function createWriteToken() {
+  const bytes = crypto.getRandomValues(new Uint8Array(32));
+  let binary = '';
+  bytes.forEach((byte) => {
+    binary += String.fromCharCode(byte);
+  });
+  return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/g, '');
+}
 
 export default function SettingsPage() {
   const [syncId, setSyncId] = useState('');
   const [syncPassphrase, setSyncPassphrase] = useState('');
+  const [syncWriteToken, setSyncWriteToken] = useState('');
   const [showPassphrase, setShowPassphrase] = useState(false);
+  const [showWriteToken, setShowWriteToken] = useState(false);
   const [syncStatus, setSyncStatus] = useState('');
   const [syncAction, setSyncAction] = useState<'push' | 'pull' | null>(null);
   const [importStatus, setImportStatus] = useState('');
   const [dangerAction, setDangerAction] = useState<'history' | 'favorites' | 'reports' | null>(null);
-  const [lastSyncedAt, setLastSyncedAt] = useState<string | null>(() =>
-    typeof window === 'undefined' ? null : localStorage.getItem(LAST_SYNCED_STORAGE_KEY)
-  );
-  const historyEntries = useHistoryStore((state) => state.entries);
+  const lastSyncedAt = useSyncExternalStore(
+    subscribeLastSyncedAt,
+    getLastSyncedAtSnapshot,
+    getServerLastSyncedAtSnapshot,
+  );  const historyEntries = useHistoryStore((state) => state.entries);
   const loadHistory = useHistoryStore((state) => state.loadFromStorage);
   const clearHistory = useHistoryStore((state) => state.clearHistory);
   const favoriteTools = useFavoritesStore((state) => state.favorites);
@@ -48,19 +78,28 @@ export default function SettingsPage() {
   const syncing = syncAction !== null;
 
   const rememberLastSyncedAt = (value: string) => {
-    localStorage.setItem(LAST_SYNCED_STORAGE_KEY, value);
-    setLastSyncedAt(value);
+    // The store keeps the value in memory when persistent storage is unavailable,
+    // so the in-page state stays accurate either way.
+    writeLastSyncedAt(value);
+  };
+
+  const rememberWriteToken = (value: string) => {
+    setSyncWriteToken(value);
+    try {
+      localStorage.setItem(`${SYNC_WRITE_TOKEN_STORAGE_PREFIX}${syncId.trim()}`, value);
+      return true;
+    } catch {
+      return false;
+    }
   };
 
   const exportData = () => {
-    const data = buildExportData();
-    const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `cyberkit-data-${new Date().toISOString().split('T')[0]}.json`;
-    a.click();
-    URL.revokeObjectURL(url);
+    try {
+      downloadJsonFile(`cyberkit-data-${new Date().toISOString().split('T')[0]}.json`, buildExportData());
+      setImportStatus('Export written to your downloads folder.');
+    } catch (error) {
+      setImportStatus(error instanceof Error ? error.message : 'Export failed.');
+    }
   };
 
   const buildExportData = () => ({
@@ -99,17 +138,32 @@ export default function SettingsPage() {
     setSyncStatus('');
     try {
       const envelope = await encryptSyncData(buildExportData(), syncPassphrase);
+      const hadWriteToken = Boolean(syncWriteToken.trim());
+      const requestWriteToken = syncWriteToken.trim() || createWriteToken();
+      let writeTokenSaved = hadWriteToken ? true : rememberWriteToken(requestWriteToken);
       const response = await fetch('/api/sync', {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ syncId, envelope }),
+        body: JSON.stringify({
+          syncId,
+          envelope,
+          writeToken: requestWriteToken,
+        }),
       });
       const data = await response.json();
       if (!response.ok || !data.success) throw new Error(data.message || data.error || 'Cloud sync failed');
+      const returnedWriteToken = typeof data.writeToken === 'string' ? data.writeToken : '';
+      const acceptedWriteToken = returnedWriteToken || requestWriteToken;
+      if (returnedWriteToken || hadWriteToken) writeTokenSaved = rememberWriteToken(acceptedWriteToken);
       const syncedAt = typeof data.syncedAt === 'string' ? data.syncedAt : new Date().toISOString();
       rememberLastSyncedAt(syncedAt);
-      const expiry = typeof data.expiresAt === 'string' ? `; expires ${new Date(data.expiresAt).toLocaleString()}` : '';
-      setSyncStatus(`Encrypted backup synced at ${new Date(syncedAt).toLocaleString()}${expiry}`);
+      const expiry = typeof data.expiresAt === 'string' ? `; expires ${formatDateTime(data.expiresAt)}` : '';
+      const keyNotice = data.created
+        ? writeTokenSaved
+          ? '. A backup write key was created and saved in this browser; copy it to any other device that may update this backup'
+          : '. A backup write key was created but browser storage is unavailable; copy the visible key now'
+        : '';
+      setSyncStatus(`Encrypted backup synced at ${formatDateTime(syncedAt)}${expiry}${keyNotice}`);
     } catch (error) {
       setSyncStatus(error instanceof Error ? error.message : 'Cloud sync failed');
     } finally {
@@ -131,7 +185,7 @@ export default function SettingsPage() {
       if (data.expired) {
         throw new Error(
           typeof data.expiresAt === 'string'
-            ? `Cloud backup expired at ${new Date(data.expiresAt).toLocaleString()}.`
+            ? `Cloud backup expired at ${formatDateTime(data.expiresAt)}.`
             : 'Cloud backup has expired.'
         );
       }
@@ -197,7 +251,11 @@ export default function SettingsPage() {
         <input
           id="cloud-sync-id"
           value={syncId}
-          onChange={(event) => setSyncId(event.target.value)}
+          onChange={(event) => {
+            const value = event.target.value;
+            setSyncId(value);
+            setSyncWriteToken(storedWriteToken(value));
+          }}
           className="input-cyber text-sm"
           type="text"
           placeholder="team-device-backup"
@@ -228,12 +286,38 @@ export default function SettingsPage() {
             {showPassphrase ? <EyeOff size={16} /> : <Eye size={16} />}
           </button>
         </div>
+        <label className="block text-xs text-muted-foreground" htmlFor="cloud-sync-write-token">
+          Backup write key (required to replace an existing backup)
+        </label>
+        <div className="relative">
+          <input
+            id="cloud-sync-write-token"
+            value={syncWriteToken}
+            onChange={(event) => setSyncWriteToken(event.target.value)}
+            className="input-cyber pr-11 font-mono text-sm"
+            type={showWriteToken ? 'text' : 'password'}
+            placeholder="Created on first push; paste here on another device"
+            maxLength={43}
+            autoComplete="off"
+            spellCheck={false}
+          />
+          <button
+            type="button"
+            onClick={() => setShowWriteToken((value) => !value)}
+            className="absolute right-3 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground"
+            aria-label={showWriteToken ? 'Hide backup write key' : 'Show backup write key'}
+            aria-pressed={showWriteToken}
+          >
+            {showWriteToken ? <EyeOff size={16} /> : <Eye size={16} />}
+          </button>
+        </div>
         <div className="rounded-xl border border-[color:var(--accent-border)] bg-[color:var(--accent-soft)] p-3 text-xs leading-5 text-muted-foreground">
           Your browser encrypts exports with AES-256-GCM. The key is derived locally with
-          PBKDF2-SHA-256 and a random salt. The server receives only the Sync ID plus
-          ciphertext, IV, salt, format version, and timestamp. The passphrase and plaintext
-          are never sent or stored. Integrity is validated during restore, wrong-passphrase
-          failures are explicit, and backups expire automatically.
+          PBKDF2-SHA-256 and a random salt. The server receives the Sync ID, encrypted envelope,
+          and a random write key when an existing backup is updated. Only a hash of that write
+          key is stored. The passphrase and plaintext are never sent or stored. Integrity is
+          validated during restore, wrong-passphrase failures are explicit, and backups expire
+          automatically.
         </div>
         <div className="flex flex-wrap gap-3">
           <button
@@ -262,7 +346,7 @@ export default function SettingsPage() {
           </button>
         </div>
         <p className="text-xs text-muted-foreground">
-          Last synced at: {lastSyncedAt ? new Date(lastSyncedAt).toLocaleString() : 'Never'}
+          Last synced at: {lastSyncedAt ? formatDateTime(lastSyncedAt) : 'Never'}
         </p>
         {syncStatus && <p className="rounded-xl border border-border/70 bg-[color:var(--panel-subtle)] px-3 py-2 text-xs text-muted-foreground">{syncStatus}</p>}
       </div>
@@ -312,7 +396,7 @@ export default function SettingsPage() {
         History, favorites, and saved reports are stored locally in your browser. Password and JWT
         panels never write inputs or results to history, reports, analytics, or localStorage. Pwned
         Password sends only a five-character SHA-1 prefix. Cloud Sync sends only a versioned,
-        encrypted envelope.
+        encrypted envelope and the key needed to authorize backup updates.
       </div>
     </div>
   );

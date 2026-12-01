@@ -185,7 +185,9 @@ Privacy gaps identified during phase 1 have since been resolved:
 
 - Pwned Password sends only a five-character SHA-1 prefix; suffix matching runs
   in the browser.
-- Cloud Sync stores only a versioned AES-GCM envelope with automatic expiry.
+- Cloud Sync stores a versioned AES-GCM envelope plus a hash of a random write
+  capability, requires that capability for atomic replacements, and expires the
+  protected record automatically.
 - Password and JWT workflows are excluded from history, reports, application
   export data, analytics, and localStorage.
 
@@ -200,11 +202,14 @@ Browser local storage:
 - `cyberkit-reports:v1`, maximum 100 reports
 - legacy keys for history, favorites, and reports
 - `cyberkit:lastSyncedAt`
+- `cyberkit:syncWriteToken:v1:<syncId>` for the 256-bit Cloud Sync write
+  capability generated before the first push
 
 Optional server storage:
 
 - Upstash Redis cache and rate-limit keys in scanner helpers
-- `cyberkit:sync:v1:{sha256(syncId)}` for encrypted Cloud Sync envelopes
+- `cyberkit:sync:v1:{sha256(syncId)}` for Cloud Sync records containing the
+  encrypted envelope and only the SHA-256 hash of the write capability
 
 No database, IndexedDB, cookies, or server-side file storage is currently used.
 

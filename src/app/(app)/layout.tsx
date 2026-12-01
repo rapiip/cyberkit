@@ -1,5 +1,6 @@
 import Sidebar from '@/components/layout/Sidebar';
 import CommandPalette from '@/components/layout/CommandPalette';
+import ConsoleHeader from '@/components/layout/ConsoleHeader';
 
 /**
  * Application shell for every console route.
@@ -14,9 +15,11 @@ export default function AppShellLayout({
 }>) {
   return (
     <div className="flex min-h-full">
+      <a href="#main-content" className="skip-link">Skip to main content</a>
       <Sidebar />
-      <main id="main-content" className="flex-1 min-h-screen overflow-x-hidden pt-14 md:pt-0">
-        {children}
+      <main id="main-content" className="flex min-h-screen min-w-0 flex-1 flex-col overflow-x-hidden pt-14 md:pt-0">
+        <ConsoleHeader />
+        <div className="min-w-0 flex-1">{children}</div>
       </main>
       <CommandPalette />
     </div>

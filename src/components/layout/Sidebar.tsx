@@ -31,23 +31,35 @@ export default function Sidebar() {
     };
     const trapFocus = (event: KeyboardEvent) => {
       if (event.key !== 'Tab') return;
-      const focusable = mobileDialogRef.current?.querySelectorAll<HTMLElement>(
+      const dialog = mobileDialogRef.current;
+      if (!dialog) return;
+      const focusable = dialog.querySelectorAll<HTMLElement>(
         'button, a[href], input, select, textarea, [tabindex]:not([tabindex="-1"])'
       );
-      if (!focusable?.length) return;
+      if (!focusable.length) return;
       const first = focusable[0];
       const last = focusable[focusable.length - 1];
-      if (event.shiftKey && document.activeElement === first) {
+      const active = document.activeElement;
+      // Focus can escape to the page behind the drawer; pull it back in.
+      if (!dialog.contains(active)) {
+        event.preventDefault();
+        (event.shiftKey ? last : first).focus();
+        return;
+      }
+      if (event.shiftKey && active === first) {
         event.preventDefault();
         last.focus();
-      } else if (!event.shiftKey && document.activeElement === last) {
+      } else if (!event.shiftKey && active === last) {
         event.preventDefault();
         first.focus();
       }
     };
+    const previousOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
     window.addEventListener('keydown', closeOnEscape);
     window.addEventListener('keydown', trapFocus);
     return () => {
+      document.body.style.overflow = previousOverflow;
       window.removeEventListener('keydown', closeOnEscape);
       window.removeEventListener('keydown', trapFocus);
     };
@@ -100,11 +112,13 @@ export default function Sidebar() {
         )}
       </div>
 
-      <nav aria-label="Primary navigation" className="flex-1 space-y-1 overflow-y-auto px-2 py-3 scrollbar-thin">
-        {renderNavigation(primaryNavigation, isCollapsed)}
-        <div className="my-3 border-t border-border" />
-        {!isCollapsed && <p className="px-3 pb-1 text-xs font-semibold uppercase tracking-wider text-muted-foreground">Quick access</p>}
-        {renderNavigation(secondaryNavigation, isCollapsed)}
+      <nav aria-label="Primary navigation" className="flex-1 overflow-y-auto px-2 py-4 scrollbar-thin">
+        {!isCollapsed && <p className="app-section-label px-3 pb-2">Operate</p>}
+        <div className="space-y-1">{renderNavigation(primaryNavigation, isCollapsed)}</div>
+
+        <div className="my-4 border-t border-border/70" />
+        {!isCollapsed && <p className="app-section-label px-3 pb-2">Investigate</p>}
+        <div className="space-y-1">{renderNavigation(secondaryNavigation, isCollapsed)}</div>
       </nav>
 
       <div className="hidden shrink-0 border-t border-border px-2 py-3 md:flex">
@@ -150,7 +164,7 @@ export default function Sidebar() {
               role="dialog"
               aria-modal="true"
               aria-label="Mobile navigation"
-              className="h-full w-[260px] max-w-[85vw] border-r border-border bg-surface"
+              className="relative h-full w-[260px] max-w-[85vw] border-r border-border bg-surface"
               onClick={(event) => event.stopPropagation()}
             >
               <button

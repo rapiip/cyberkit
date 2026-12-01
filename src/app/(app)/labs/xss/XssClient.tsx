@@ -4,6 +4,9 @@ import { useState, useRef, useEffect, useCallback } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { FlaskConical, AlertTriangle, Play, Shield, Code, ChevronRight, CheckCircle, Terminal } from 'lucide-react';
 import Link from 'next/link';
+import { LabCompleteBanner, useLabProgress } from '@/components/labs/LabProgress';
+
+const LAB_ID = 'xss';
 
 const challenges = [
   { 
@@ -39,6 +42,7 @@ export default function XSSLab() {
   const [showSecure, setShowSecure] = useState(false);
   const [showMockAlert, setShowMockAlert] = useState(false);
   const dialogRef = useRef<HTMLDivElement>(null);
+  const { completed, markComplete } = useLabProgress(LAB_ID);
 
   // Focus trap for mock alert dialog
   const handleDialogKeyDown = useCallback((e: React.KeyboardEvent) => {
@@ -85,6 +89,7 @@ export default function XSSLab() {
       // Challenge 1: <script> tag XSS
       const hasScript = /<script.*?>.*?<\/script>/i.test(payload) || /<script/i.test(payload);
       if (hasScript) {
+        markComplete(LAB_ID);
         setResult({
           success: true,
           message: '🎉 Level 1 Solved! Basic Script tag injection discovered! The browser parsed the input directly as HTML and prepared script execution.',
@@ -106,6 +111,7 @@ export default function XSSLab() {
       // Challenge 2: onerror event handler
       const hasOnerror = /<img.*?onerror\s*=\s*/i.test(payload) || /onerror\s*=/i.test(payload);
       if (hasOnerror) {
+        markComplete(LAB_ID);
         setResult({
           success: true,
           message: '🎉 Level 2 Solved! Event Handler Injection Successful! The image failed to load, triggering the onerror event code.',
@@ -127,6 +133,7 @@ export default function XSSLab() {
       // Challenge 3: SVG onload
       const hasSvg = /<svg.*?onload\s*=\s*/i.test(payload) || /<svg/i.test(payload);
       if (hasSvg) {
+        markComplete(LAB_ID);
         setResult({
           success: true,
           message: '🎉 Level 3 Solved! SVG onload injection successful! Modern browsers parse inline SVG elements and execute embedded onload triggers.',
@@ -172,6 +179,8 @@ export default function XSSLab() {
           <strong className="text-cyber-amber">Safe Sandbox.</strong> No scripts are actually executed against your machine. XSS payloads are analyzed in a sandboxed environment.
         </span>
       </div>
+
+      <LabCompleteBanner completed={completed} />
 
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
         {/* Left Side: Challenges list */}

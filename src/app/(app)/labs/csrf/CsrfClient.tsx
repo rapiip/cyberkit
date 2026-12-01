@@ -1,9 +1,12 @@
 'use client';
 
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { FlaskConical, ArrowLeft, Shield, AlertTriangle, Code, DollarSign, Send } from 'lucide-react';
 import Link from 'next/link';
+import { LabCompleteBanner, useLabProgress } from '@/components/labs/LabProgress';
+
+const LAB_ID = 'csrf';
 
 /**
  * Explicit locale so the server and the browser produce identical markup.
@@ -21,6 +24,16 @@ export default function CSRFLab() {
   const [history, setHistory] = useState<string[]>(['Initial balance credited: $5,000']);
   const [csrfExploited, setCsrfExploited] = useState(false);
   const [maliciousActionTriggered, setMaliciousActionTriggered] = useState(false);
+  const { completed, markComplete } = useLabProgress(LAB_ID);
+  const exploitTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  // Clear the pending simulation so an unmount cannot apply a stale transfer.
+  useEffect(
+    () => () => {
+      if (exploitTimer.current) clearTimeout(exploitTimer.current);
+    },
+    [],
+  );
 
   const handleManualTransfer = (amount: number, recipient: string) => {
     if (balance >= amount) {
@@ -31,17 +44,24 @@ export default function CSRFLab() {
 
   // Simulate CSRF risk in this local-only training screen.
   const triggerCSRFExploit = () => {
+    if (maliciousActionTriggered) return;
     setMaliciousActionTriggered(true);
-    setTimeout(() => {
+    exploitTimer.current = setTimeout(() => {
+      exploitTimer.current = null;
       if (balance >= 4500) {
         setBalance(prev => prev - 4500);
         setHistory(prev => ['CRITICAL: Unauthorized training transfer of $4,500 in CSRF simulation', ...prev]);
         setCsrfExploited(true);
+        markComplete(LAB_ID);
       }
     }, 1500);
   };
 
   const resetLab = () => {
+    if (exploitTimer.current) {
+      clearTimeout(exploitTimer.current);
+      exploitTimer.current = null;
+    }
     setBalance(5000);
     setHistory(['Initial balance credited: $5,000']);
     setCsrfExploited(false);
@@ -92,6 +112,8 @@ export default function CSRFLab() {
           CSRF Protection (Tokens)
         </button>
       </div>
+
+      <LabCompleteBanner completed={completed} onReset={resetLab} />
 
       {/* Interactive Simulation Tab */}
       {activeTab === 'interactive' && (
@@ -268,7 +290,7 @@ export default function CSRFLab() {
             <h2 className="text-sm font-semibold text-status-pass">CSRF Protection (Anti-CSRF Tokens)</h2>
           </div>
           <p className="text-xs text-muted-foreground">
-            Secure your endpoints by implementing **Anti-CSRF Tokens** (Synchronizer Tokens) or using strict cookies attributes like **SameSite=Strict** or **SameSite=Lax**.
+            Secure your endpoints by implementing <strong className="text-foreground">Anti-CSRF Tokens</strong> (Synchronizer Tokens) or using strict cookies attributes like <strong className="text-foreground">SameSite=Strict</strong> or <strong className="text-foreground">SameSite=Lax</strong>.
           </p>
           <pre className="p-4 bg-background border border-border rounded-lg font-mono text-xs text-status-pass overflow-x-auto">
 {`// Secured Database transfer endpoint with token validation

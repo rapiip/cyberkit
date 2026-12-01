@@ -24,19 +24,26 @@ export default function WorkspacesPage() {
 
   return (
     <div className="page-shell space-y-10">
-      <header className="max-w-3xl space-y-3">
-        <div className="badge badge-cyan">11 focused workspaces</div>
-        <h1 className="text-2xl font-bold md:text-3xl">Choose a security workflow</h1>
-        <p className="text-sm leading-6 text-muted-foreground md:text-base">
+      <header className="catalog-hero">
+        <div className="max-w-3xl space-y-3">
+          <p className="app-section-label">Workspace catalog</p>
+          <h1 className="text-3xl font-bold md:text-4xl">Choose a security workflow</h1>
+          <p className="text-sm leading-6 text-muted-foreground md:text-base">
           CyberKit groups related capabilities around an outcome. Simple encoders, generators,
-          references, and classical decoders remain available as utility panels inside each workspace.
-        </p>
+            references, and classical decoders remain available as utility panels inside each workspace.
+          </p>
+        </div>
+        <div className="catalog-count" aria-label={`${workspaceRegistry.length} focused workspaces`}>
+          <strong>{workspaceRegistry.length}</strong>
+          <span>focused workspaces</span>
+        </div>
       </header>
 
       {groups.map(({ maturity, workspaces }) => (
         <section key={maturity} aria-labelledby={`${maturity}-workspaces`}>
           <div className="mb-4 flex flex-wrap items-end justify-between gap-2">
             <div>
+              <p className="app-section-label mb-2">{maturity === 'core' ? 'Recommended' : 'Specialized'}</p>
               <h2 id={`${maturity}-workspaces`} className="text-xl font-semibold">
                 {maturity === 'core' ? 'Core' : 'Utility'}
               </h2>
@@ -80,6 +87,7 @@ export default function WorkspacesPage() {
 
       <section aria-labelledby="experimental-workspaces">
         <div className="mb-4">
+          <p className="app-section-label mb-2">Practice</p>
           <h2 id="experimental-workspaces" className="text-xl font-semibold">Experimental</h2>
           <p className="mt-1 text-sm text-muted-foreground">{maturityCopy.experimental}</p>
         </div>
@@ -97,7 +105,7 @@ export default function WorkspacesPage() {
             </div>
             <p className="mt-2 text-sm leading-6 text-muted-foreground">
               Practice isolated vulnerability scenarios. Labs are separated from operational
-              analysis workflows and do not count toward the 11 workspace limit.
+              analysis workflows and do not count toward the {workspaceRegistry.length} workspace limit.
             </p>
             <span className="mt-3 inline-flex items-center gap-1 text-xs text-cyber-purple">
               Open labs <Layers3 size={13} />

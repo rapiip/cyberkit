@@ -2,6 +2,7 @@ import dns from 'dns';
 import http from 'http';
 import https from 'https';
 import net from 'net';
+import { createHash } from 'crypto';
 import { NextResponse } from 'next/server';
 import { domainToASCII } from 'url';
 import { logger } from './logger';
@@ -138,7 +139,7 @@ async function upstashPipeline(commands: unknown[][]) {
 }
 
 function keyPart(value: string) {
-  return Buffer.from(value).toString('base64url').slice(0, 160);
+  return `sha256:${createHash('sha256').update(value).digest('base64url')}`;
 }
 
 export class PublicTargetError extends Error {
@@ -428,12 +429,71 @@ function isPrivateIpv4(ip: string) {
   return ranges.some(([start, end]) => value >= start && value <= end);
 }
 
-function isPrivateIpv6(ip: string) {
+const globallyRoutableIpv6Ranges = new net.BlockList();
+globallyRoutableIpv6Ranges.addSubnet('2000::', 3, 'ipv6');
+globallyRoutableIpv6Ranges.addSubnet('64:ff9b::', 96, 'ipv6');
+
+const globallyRoutableIetfIpv6Ranges = new net.BlockList();
+globallyRoutableIetfIpv6Ranges.addAddress('2001:1::1', 'ipv6');
+globallyRoutableIetfIpv6Ranges.addAddress('2001:1::2', 'ipv6');
+globallyRoutableIetfIpv6Ranges.addAddress('2001:1::3', 'ipv6');
+globallyRoutableIetfIpv6Ranges.addSubnet('2001:3::', 32, 'ipv6');
+globallyRoutableIetfIpv6Ranges.addSubnet('2001:4:112::', 48, 'ipv6');
+globallyRoutableIetfIpv6Ranges.addSubnet('2001:20::', 28, 'ipv6');
+globallyRoutableIetfIpv6Ranges.addSubnet('2001:30::', 28, 'ipv6');
+
+const nonPublicIpv6Ranges = new net.BlockList();
+for (const [network, prefix] of [
+  ['2001::', 23],
+  ['2001:db8::', 32],
+  ['3fff::', 20],
+] as const) {
+  nonPublicIpv6Ranges.addSubnet(network, prefix, 'ipv6');
+}
+
+function ipv4FromHexPair(high: string, low: string) {
+  const upper = Number.parseInt(high, 16);
+  const lower = Number.parseInt(low, 16);
+  if (!Number.isInteger(upper) || !Number.isInteger(lower) || upper > 0xffff || lower > 0xffff) return null;
+  return `${upper >>> 8}.${upper & 0xff}.${lower >>> 8}.${lower & 0xff}`;
+}
+
+function mappedIpv4FromIpv6(ip: string) {
   const normalized = ip.toLowerCase();
-  if (normalized === '::1' || normalized === '::' || normalized.startsWith('fe80:')) return true;
-  if (/^f[cd][0-9a-f]{2}:/i.test(normalized)) return true;
-  const mapped = normalized.match(/^::ffff:(\d{1,3}(?:\.\d{1,3}){3})$/);
-  return mapped ? isPrivateIpv4(mapped[1]) : false;
+  const dotted = normalized.match(/^::ffff:(\d{1,3}(?:\.\d{1,3}){3})$/);
+  if (dotted && ipv4ToLong(dotted[1]) !== null) return dotted[1];
+
+  const hexadecimal = normalized.match(
+    /^(?:::ffff:|(?:0{1,4}:){5}ffff:)([0-9a-f]{1,4}):([0-9a-f]{1,4})$/
+  );
+  return hexadecimal ? ipv4FromHexPair(hexadecimal[1], hexadecimal[2]) : null;
+}
+
+function sixToFourIpv4(ip: string) {
+  const embedded = ip.toLowerCase().match(/^2002:([0-9a-f]{1,4}):([0-9a-f]{1,4})(?::|$)/);
+  return embedded ? ipv4FromHexPair(embedded[1], embedded[2]) : null;
+}
+
+function nat64Ipv4(ip: string) {
+  const embedded = ip.toLowerCase().match(/^64:ff9b::([0-9a-f]{1,4}):([0-9a-f]{1,4})$/);
+  return embedded ? ipv4FromHexPair(embedded[1], embedded[2]) : null;
+}
+
+function isPrivateIpv6(ip: string) {
+  const mapped = mappedIpv4FromIpv6(ip);
+  if (mapped) return isPrivateIpv4(mapped);
+
+  const sixToFour = sixToFourIpv4(ip);
+  if (sixToFour && isPrivateIpv4(sixToFour)) return true;
+
+  const nat64 = nat64Ipv4(ip);
+  if (nat64 && isPrivateIpv4(nat64)) return true;
+
+  const globallyRoutable =
+    globallyRoutableIpv6Ranges.check(ip, 'ipv6') || globallyRoutableIetfIpv6Ranges.check(ip, 'ipv6');
+  const nonPublic =
+    nonPublicIpv6Ranges.check(ip, 'ipv6') && !globallyRoutableIetfIpv6Ranges.check(ip, 'ipv6');
+  return !globallyRoutable || nonPublic;
 }
 
 export function isPrivateIp(ip: string) {
@@ -479,8 +539,11 @@ export async function fetchPublicHttp(
   maxRedirects = OUTBOUND_LIMITS.maxRedirects
 ) {
   let current = new URL(url);
+  const deadlineAt = Date.now() + timeoutMs;
   for (let redirectCount = 0; redirectCount <= maxRedirects; redirectCount += 1) {
-    const response = await requestPublicHttp(current, init, timeoutMs);
+    const remainingMs = deadlineAt - Date.now();
+    if (remainingMs <= 0) throw httpTimeoutError();
+    const response = await requestPublicHttp(current, init, remainingMs);
 
     if (![301, 302, 303, 307, 308].includes(response.status)) return response;
     const location = response.headers.get('location');
@@ -505,8 +568,11 @@ export async function fetchPublicHttpWithRedirects(
 ) {
   let current = new URL(url);
   const redirectChain: RedirectHop[] = [];
+  const deadlineAt = Date.now() + timeoutMs;
   for (let redirectCount = 0; redirectCount <= maxRedirects; redirectCount += 1) {
-    const response = await requestPublicHttp(current, init, timeoutMs);
+    const remainingMs = deadlineAt - Date.now();
+    if (remainingMs <= 0) throw httpTimeoutError();
+    const response = await requestPublicHttp(current, init, remainingMs);
     const location = response.headers.get('location') || undefined;
     redirectChain.push({ url: current.toString(), status: response.status, location });
     if (![301, 302, 303, 307, 308].includes(response.status) || !location) {
@@ -546,8 +612,16 @@ export function normalizeResponseStatus(status: number | undefined) {
   return Math.trunc(status);
 }
 
+function httpTimeoutError() {
+  return new PublicTargetError('HTTP request timed out', 504, 'HTTP_TIMEOUT', true);
+}
+
 async function requestPublicHttp(targetUrl: URL, init: CyberKitRequestInit, timeoutMs: number) {
-  const addresses = await resolveAndBlockPrivateIp(targetUrl.hostname);
+  const startTime = Date.now();
+  const deadlineAt = startTime + timeoutMs;
+  const addresses = await resolveAndBlockPrivateIp(targetUrl.hostname, timeoutMs);
+  const remainingMs = deadlineAt - Date.now();
+  if (remainingMs <= 0) throw httpTimeoutError();
   const address = addresses[0];
   const isHttps = targetUrl.protocol === 'https:';
   const port = assertAllowedOutboundPort(Number(targetUrl.port || (isHttps ? 443 : 80)));
@@ -561,7 +635,7 @@ async function requestPublicHttp(targetUrl: URL, init: CyberKitRequestInit, time
     method,
     path: `${targetUrl.pathname}${targetUrl.search}`,
     headers: Object.fromEntries(requestHeaders.entries()),
-    timeout: timeoutMs,
+    timeout: remainingMs,
   };
 
   if (isHttps) {
@@ -578,7 +652,6 @@ async function requestPublicHttp(targetUrl: URL, init: CyberKitRequestInit, time
         ? init.body.toString()
         : undefined;
 
-  const startTime = Date.now();
   // Enforced while streaming. OUTBOUND_LIMITS was previously only applied by
   // readJsonResponse/readTextResponse, which run after the entire body is already
   // buffered here, and routes that call response.text() directly skipped the check
@@ -588,12 +661,32 @@ async function requestPublicHttp(targetUrl: URL, init: CyberKitRequestInit, time
 
   return new Promise<Response>((resolve, reject) => {
     const transport = isHttps ? https : http;
+    let settled = false;
+    let responseStream: http.IncomingMessage | null = null;
+
+    const clearAbsoluteTimeout = () => {
+      clearTimeout(absoluteTimeoutId);
+    };
+    const fail = (error: Error) => {
+      if (settled) return;
+      settled = true;
+      clearAbsoluteTimeout();
+      if (responseStream && !responseStream.destroyed) responseStream.destroy();
+      if (req && !req.destroyed) req.destroy();
+      reject(error);
+    };
+    const succeed = (response: Response) => {
+      if (settled) return;
+      settled = true;
+      clearAbsoluteTimeout();
+      resolve(response);
+    };
+
     const req = transport.request(options, (res) => {
+      responseStream = res;
       const declaredLength = Number(res.headers['content-length'] || 0);
       if (declaredLength > maxResponseBytes) {
-        res.destroy();
-        req.destroy();
-        reject(
+        fail(
           new PublicTargetError(
             `Response exceeds limit of ${maxResponseBytes} bytes`,
             502,
@@ -605,20 +698,16 @@ async function requestPublicHttp(targetUrl: URL, init: CyberKitRequestInit, time
 
       const chunks: Buffer[] = [];
       let received = 0;
-      let aborted = false;
 
       res.on('data', (chunk: Buffer) => {
-        if (aborted) return;
+        if (settled) return;
         received += chunk.byteLength;
         if (received > maxResponseBytes) {
-          aborted = true;
-          res.destroy();
-          req.destroy();
           logger.warn('requestPublicHttp response too large', {
             provider: targetUrl.hostname,
             errorCategory: 'RESPONSE_TOO_LARGE',
           });
-          reject(
+          fail(
             new PublicTargetError(
               `Response exceeds limit of ${maxResponseBytes} bytes`,
               502,
@@ -630,34 +719,40 @@ async function requestPublicHttp(targetUrl: URL, init: CyberKitRequestInit, time
         chunks.push(chunk);
       });
       res.on('end', () => {
-        if (aborted) return;
-        const latencyMs = Date.now() - startTime;
-        const responseHeaders = responseHeadersFromNode(res.headers);
-        if (init.allowUntrustedCerts) {
-          responseHeaders.set('X-CyberKit-Untrusted-Cert', 'true');
-        }
-        const payload = Buffer.concat(chunks);
-        const status = normalizeResponseStatus(res.statusCode);
-        const response = new Response(
-          // The Fetch spec forbids a body on null-body statuses. A CORS preflight
-          // answered correctly returns 204, so passing the buffer unconditionally
-          // made the Response constructor throw and broke the whole scan.
-          isNullBodyStatus(status) ? null : payload,
-          {
-            status,
-            statusText: res.statusMessage,
-            headers: responseHeaders,
+        if (settled) return;
+        try {
+          const latencyMs = Date.now() - startTime;
+          const responseHeaders = responseHeadersFromNode(res.headers);
+          if (init.allowUntrustedCerts) {
+            responseHeaders.set('X-CyberKit-Untrusted-Cert', 'true');
           }
-        );
-        Object.defineProperty(response, 'url', { value: targetUrl.toString() });
-        Object.defineProperty(response, 'cyberkitUpstreamStatus', { value: res.statusCode ?? null });
-        logger.info('requestPublicHttp success', {
-          provider: targetUrl.hostname,
-          latencyMs,
-          status: response.status,
-        });
-        resolve(response);
+          const payload = Buffer.concat(chunks);
+          const status = normalizeResponseStatus(res.statusCode);
+          const response = new Response(
+            // The Fetch spec forbids a body on null-body statuses. A CORS preflight
+            // answered correctly returns 204, so passing the buffer unconditionally
+            // made the Response constructor throw and broke the whole scan.
+            isNullBodyStatus(status) ? null : payload,
+            {
+              status,
+              statusText: res.statusMessage,
+              headers: responseHeaders,
+            }
+          );
+          Object.defineProperty(response, 'url', { value: targetUrl.toString() });
+          Object.defineProperty(response, 'cyberkitUpstreamStatus', { value: res.statusCode ?? null });
+          logger.info('requestPublicHttp success', {
+            provider: targetUrl.hostname,
+            latencyMs,
+            status: response.status,
+          });
+          succeed(response);
+        } catch (error) {
+          fail(error instanceof Error ? error : new Error('Invalid HTTP response'));
+        }
       });
+      res.on('aborted', () => fail(new PublicTargetError('HTTP response was aborted', 502, 'HTTP_RESPONSE_ABORTED', true)));
+      res.on('error', (error) => fail(error));
     });
 
     req.on('timeout', () => {
@@ -668,17 +763,27 @@ async function requestPublicHttp(targetUrl: URL, init: CyberKitRequestInit, time
         errorCategory: 'NETWORK_ERROR',
         timeout: true,
       });
-      req.destroy(new PublicTargetError('HTTP request timed out', 504, 'HTTP_TIMEOUT', true));
+      fail(httpTimeoutError());
     });
     req.on('error', (err) => {
+      if (settled) return;
       const latencyMs = Date.now() - startTime;
       logger.error('requestPublicHttp error', {
         provider: targetUrl.hostname,
         latencyMs,
         errorCategory: 'NETWORK_ERROR',
       }, err);
-      reject(err);
+      fail(err);
     });
+    const absoluteTimeoutId = setTimeout(() => {
+      logger.warn('requestPublicHttp absolute deadline exceeded', {
+        provider: targetUrl.hostname,
+        latencyMs: Date.now() - startTime,
+        errorCategory: 'NETWORK_ERROR',
+        timeout: true,
+      });
+      fail(httpTimeoutError());
+    }, remainingMs);
     if (body) req.write(body);
     req.end();
   });

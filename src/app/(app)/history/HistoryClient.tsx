@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { motion } from 'framer-motion';
 import { History, Trash2, ExternalLink, Clock } from 'lucide-react';
 import { useHistoryStore } from '@/lib/store';
@@ -8,20 +8,42 @@ import Link from 'next/link';
 import { allToolMetadata } from '@/lib/tools/metadata';
 import { getWorkspaceToolHref } from '@/lib/tools/workspace-navigation';
 import StatePanel from '@/components/ui/StatePanel';
+import { formatDateTime } from '@/lib/utils/datetime';
 
 export default function HistoryPage() {
   const { entries, removeEntry, clearHistory, loadFromStorage } = useHistoryStore();
   const [confirmClear, setConfirmClear] = useState(false);
+  const confirmTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   useEffect(() => { loadFromStorage(); }, [loadFromStorage]);
+
+  // A pending "confirm" must not outlive the user's attention.
+  useEffect(
+    () => () => {
+      if (confirmTimer.current) clearTimeout(confirmTimer.current);
+    },
+    [],
+  );
+
+  const cancelConfirm = () => {
+    if (confirmTimer.current) {
+      clearTimeout(confirmTimer.current);
+      confirmTimer.current = null;
+    }
+    setConfirmClear(false);
+  };
 
   const handleClear = () => {
     if (confirmClear) {
       clearHistory();
-      setConfirmClear(false);
+      cancelConfirm();
       return;
     }
     setConfirmClear(true);
+    confirmTimer.current = setTimeout(() => {
+      confirmTimer.current = null;
+      setConfirmClear(false);
+    }, 5000);
   };
 
   return (
@@ -34,7 +56,12 @@ export default function HistoryPage() {
           </p>
         </div>
         {entries.length > 0 && (
-          <div aria-live="polite">
+          <div aria-live="polite" className="flex items-center gap-2">
+            {confirmClear && (
+              <button onClick={cancelConfirm} className="btn-cyber btn-ghost btn-sm text-muted-foreground">
+                Cancel
+              </button>
+            )}
             <button onClick={handleClear} className="btn-cyber btn-danger btn-sm">
               <Trash2 size={12} /> {confirmClear ? 'Confirm clear all?' : 'Clear All'}
             </button>
@@ -71,7 +98,7 @@ export default function HistoryPage() {
                     <p className="mt-2 truncate text-sm text-muted-foreground">{entry.input}</p>
                     <p className="mt-1 rounded-xl border border-border/70 bg-[color:var(--panel-subtle)] px-3 py-2 text-sm text-muted-foreground">{entry.resultSummary}</p>
                     <div className="mt-3 flex flex-wrap items-center gap-2">
-                      <span className="text-xs text-muted-foreground">{new Date(entry.createdAt).toLocaleString()}</span>
+                      <span className="text-xs text-muted-foreground">{formatDateTime(entry.createdAt, 'Unknown time')}</span>
                       {tool && (
                         <Link href={getWorkspaceToolHref(tool)} className="btn-cyber btn-secondary btn-sm" title={`Open ${tool.name}`} aria-label={`Open ${tool.name}`}>
                           <ExternalLink size={12} /> Open panel

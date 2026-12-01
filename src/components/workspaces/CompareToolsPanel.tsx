@@ -28,11 +28,23 @@ interface PanelState {
   running: boolean;
 }
 
-function createPanelState(toolId: string): PanelState {
+/**
+ * Tools disagree on mode vocabulary (`encode`/`decode` versus
+ * `encrypt`/`decrypt`/`bruteforce`), so the default always comes from the
+ * tool's own metadata instead of a hardcoded guess.
+ */
+function defaultModeFor(tool: ToolMetadata | undefined) {
+  const modeInput = tool?.inputs.find((input) => input.id === 'mode');
+  if (modeInput?.defaultValue !== undefined) return String(modeInput.defaultValue);
+  const firstOption = modeInput?.options?.[0]?.value;
+  return firstOption !== undefined ? String(firstOption) : 'encode';
+}
+
+function createPanelState(toolId: string, tool?: ToolMetadata): PanelState {
   return {
     toolId,
     input: '',
-    mode: 'encode',
+    mode: defaultModeFor(tool),
     shift: QUICK_RUN_DEFAULTS.shift,
     xorKey: QUICK_RUN_DEFAULTS.xorKey,
     output: '',
@@ -100,7 +112,16 @@ function ComparePanel({ side, tools, state, onChange, onRun, onPipe }: ComparePa
           <select
             id={`compare-${side}-tool`}
             value={state.toolId}
-            onChange={(event) => onChange({ toolId: event.target.value, output: '', error: '', hasRun: false })}
+            onChange={(event) => {
+              const nextTool = tools.find((item) => item.id === event.target.value);
+              onChange({
+                toolId: event.target.value,
+                mode: defaultModeFor(nextTool),
+                output: '',
+                error: '',
+                hasRun: false,
+              });
+            }}
             className="input-cyber py-1 text-xs"
           >
             {tools.map((item) => (
@@ -238,8 +259,12 @@ export default function CompareToolsPanel({ workspaceId }: CompareToolsPanelProp
     []
   );
 
-  const [left, setLeft] = useState(() => createPanelState(compareTools[0]?.id ?? ''));
-  const [right, setRight] = useState(() => createPanelState(compareTools[1]?.id ?? compareTools[0]?.id ?? ''));
+  const [left, setLeft] = useState(() =>
+    createPanelState(compareTools[0]?.id ?? '', compareTools[0])
+  );
+  const [right, setRight] = useState(() =>
+    createPanelState(compareTools[1]?.id ?? compareTools[0]?.id ?? '', compareTools[1] ?? compareTools[0])
+  );
 
   const run = async (side: 'left' | 'right') => {
     const state = side === 'left' ? left : right;
@@ -281,7 +306,7 @@ export default function CompareToolsPanel({ workspaceId }: CompareToolsPanelProp
           state={left}
           onChange={(next) => setLeft((current) => ({ ...current, ...next }))}
           onRun={() => run('left')}
-          onPipe={() => setRight((current) => ({ ...current, input: left.output }))}
+          onPipe={() => setRight((current) => ({ ...current, input: left.output, output: '', error: '', hasRun: false }))}
         />
         <ComparePanel
           side="right"
@@ -289,7 +314,7 @@ export default function CompareToolsPanel({ workspaceId }: CompareToolsPanelProp
           state={right}
           onChange={(next) => setRight((current) => ({ ...current, ...next }))}
           onRun={() => run('right')}
-          onPipe={() => setLeft((current) => ({ ...current, input: right.output }))}
+          onPipe={() => setLeft((current) => ({ ...current, input: right.output, output: '', error: '', hasRun: false }))}
         />
       </div>
     </section>

@@ -2,6 +2,7 @@ import {
   BookOpenCheck,
   Bug,
   FileScan,
+  FileTerminal,
   FlaskConical,
   Grid2X2,
   Hash,
@@ -13,9 +14,11 @@ import {
   Puzzle,
   Radar,
   ScanSearch,
+  ScrollText,
   Settings,
   ShieldAlert,
   ShieldCheck,
+  Star,
   Workflow,
   type LucideIcon,
 } from 'lucide-react';
@@ -66,4 +69,7 @@ export const navigationIcons = {
   report: BookOpenCheck,
   history: History,
   settings: Settings,
+  star: Star,
+  docs: FileTerminal,
+  changelog: ScrollText,
 } as const satisfies Record<NavigationItem['icon'], LucideIcon>;

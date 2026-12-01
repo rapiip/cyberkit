@@ -28,6 +28,29 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
+/**
+ * Persistence never throws into the UI. Private browsing, disabled storage, and
+ * a full quota are all recoverable: the in-memory store stays authoritative and
+ * the write is simply skipped.
+ */
+function writeStoredJson(key: string, value: unknown) {
+  if (typeof window === 'undefined') return;
+  try {
+    localStorage.setItem(key, JSON.stringify(value));
+  } catch {
+    // Storage unavailable or over quota; state remains in memory.
+  }
+}
+
+function removeStored(key: string) {
+  if (typeof window === 'undefined') return;
+  try {
+    localStorage.removeItem(key);
+  } catch {
+    // Nothing to clean up when storage is unreachable.
+  }
+}
+
 function isStringArray(value: unknown): value is string[] {
   return Array.isArray(value) && value.every((item) => typeof item === 'string');
 }
@@ -84,7 +107,7 @@ function parseArrayFromStorage<T>(
     const current = read(key);
     if (current) return current;
   } catch {
-    localStorage.removeItem(key);
+    removeStored(key);
   }
 
   if (!legacyKey) return [];
@@ -92,11 +115,11 @@ function parseArrayFromStorage<T>(
   try {
     const legacy = read(legacyKey);
     if (!legacy) return [];
-    localStorage.setItem(key, JSON.stringify(legacy));
-    localStorage.removeItem(legacyKey);
+    writeStoredJson(key, legacy);
+    removeStored(legacyKey);
     return legacy;
   } catch {
-    localStorage.removeItem(legacyKey);
+    removeStored(legacyKey);
     return [];
   }
 }
@@ -129,9 +152,9 @@ export function validateImportedCyberKitData(value: unknown): CyberKitExportData
 
 export function importCyberKitData(data: CyberKitExportData) {
   if (typeof window === 'undefined') return;
-  localStorage.setItem(STORAGE_KEYS.history, JSON.stringify(filterPrivateHistory(data.history)));
-  localStorage.setItem(STORAGE_KEYS.favorites, JSON.stringify(data.favorites));
-  localStorage.setItem(STORAGE_KEYS.reports, JSON.stringify(data.reports));
+  writeStoredJson(STORAGE_KEYS.history, filterPrivateHistory(data.history));
+  writeStoredJson(STORAGE_KEYS.favorites, data.favorites);
+  writeStoredJson(STORAGE_KEYS.reports, data.reports);
 }
 
 // ══════════ History Store ══════════
@@ -155,26 +178,24 @@ export const useHistoryStore = create<HistoryStore>((set, get) => ({
     };
     const entries = [newEntry, ...get().entries].slice(0, 200);
     set({ entries });
-    if (typeof window !== 'undefined') localStorage.setItem(STORAGE_KEYS.history, JSON.stringify(entries));
+    writeStoredJson(STORAGE_KEYS.history, entries);
   },
   removeEntry: (id) => {
     const entries = get().entries.filter((e) => e.id !== id);
     set({ entries });
-    if (typeof window !== 'undefined') localStorage.setItem(STORAGE_KEYS.history, JSON.stringify(entries));
+    writeStoredJson(STORAGE_KEYS.history, entries);
   },
   clearHistory: () => {
     set({ entries: [] });
-    if (typeof window !== 'undefined') {
-      localStorage.removeItem(STORAGE_KEYS.history);
-      localStorage.removeItem(STORAGE_KEYS.historyLegacy);
-    }
+    removeStored(STORAGE_KEYS.history);
+    removeStored(STORAGE_KEYS.historyLegacy);
   },
   loadFromStorage: () => {
     if (typeof window === 'undefined') return;
     const entries = filterPrivateHistory(
       parseArrayFromStorage(STORAGE_KEYS.history, isScanHistoryEntry, STORAGE_KEYS.historyLegacy)
     );
-    localStorage.setItem(STORAGE_KEYS.history, JSON.stringify(entries));
+    writeStoredJson(STORAGE_KEYS.history, entries);
     set({ entries });
   },
 }));
@@ -194,7 +215,7 @@ export const useFavoritesStore = create<FavoritesStore>((set, get) => ({
     const favs = get().favorites;
     const next = favs.includes(toolId) ? favs.filter((f) => f !== toolId) : [...favs, toolId];
     set({ favorites: next });
-    if (typeof window !== 'undefined') localStorage.setItem(STORAGE_KEYS.favorites, JSON.stringify(next));
+    writeStoredJson(STORAGE_KEYS.favorites, next);
   },
   isFavorite: (toolId) => get().favorites.includes(toolId),
   loadFromStorage: () => {
@@ -221,26 +242,24 @@ export const useReportsStore = create<ReportsStore>((set, get) => ({
     const newReport: SavedReport = { ...report, id: crypto.randomUUID(), createdAt: now, updatedAt: now };
     const reports = [newReport, ...get().reports].slice(0, 100);
     set({ reports });
-    if (typeof window !== 'undefined') localStorage.setItem(STORAGE_KEYS.reports, JSON.stringify(reports));
+    writeStoredJson(STORAGE_KEYS.reports, reports);
   },
   removeReport: (id) => {
     const reports = get().reports.filter((r) => r.id !== id);
     set({ reports });
-    if (typeof window !== 'undefined') localStorage.setItem(STORAGE_KEYS.reports, JSON.stringify(reports));
+    writeStoredJson(STORAGE_KEYS.reports, reports);
   },
   clearReports: () => {
     set({ reports: [] });
-    if (typeof window !== 'undefined') {
-      localStorage.removeItem(STORAGE_KEYS.reports);
-      localStorage.removeItem(STORAGE_KEYS.reportsLegacy);
-    }
+    removeStored(STORAGE_KEYS.reports);
+    removeStored(STORAGE_KEYS.reportsLegacy);
   },
   loadFromStorage: () => {
     if (typeof window === 'undefined') return;
     const reports = filterPrivateReports(
       parseArrayFromStorage(STORAGE_KEYS.reports, isSavedReport, STORAGE_KEYS.reportsLegacy)
     );
-    localStorage.setItem(STORAGE_KEYS.reports, JSON.stringify(reports));
+    writeStoredJson(STORAGE_KEYS.reports, reports);
     set({ reports });
   },
 }));

@@ -1,6 +1,6 @@
 import type { ToolDefinition } from '../types';
 import { asString, errorResult, hasNestedQuantifier, optionalString } from '../validation';
-import { executeTransformOperation } from '@/lib/tools/transforms/engine';
+import { executeTransformOperationToBytes, formatTransformOutput } from '@/lib/tools/transforms/engine';
 
 export const xorHelperTool: ToolDefinition = {
   id: 'xor-helper', slug: 'xor-helper', name: 'XOR Helper', category: 'ctf',
@@ -19,11 +19,31 @@ export const xorHelperTool: ToolDefinition = {
     const inFmt = optionalString(inputs.inputFormat, 'text');
     const outFmt = optionalString(inputs.outputFormat, 'text');
     try {
-      const output = executeTransformOperation(outFmt === 'hex' ? 'xor-hex' : 'xor-text', inputStr, {
-        xorKey: keyStr,
-        xorInputFormat: inFmt === 'hex' ? 'hex' : 'text',
-      }).output;
-      return { success: true, summary: 'XOR operation complete', data: { result: output }, rawOutput: output };
+      const outBytes = executeTransformOperationToBytes(
+        outFmt === 'hex' ? 'xor-hex' : 'xor-text',
+        new TextEncoder().encode(inputStr),
+        { xorKey: keyStr, xorInputFormat: inFmt === 'hex' ? 'hex' : 'text' }
+      );
+      if (outFmt === 'hex') {
+        const hex = formatTransformOutput(outBytes, 'hex');
+        return { success: true, summary: 'XOR operation complete', data: { result: hex }, rawOutput: hex };
+      }
+      let text: string;
+      let binaryFallback = false;
+      try {
+        text = new TextDecoder('utf-8', { fatal: true }).decode(outBytes);
+      } catch {
+        text = formatTransformOutput(outBytes, 'hex');
+        binaryFallback = true;
+      }
+      return {
+        success: true,
+        summary: binaryFallback
+          ? 'XOR produced non-UTF-8 bytes — shown as hex'
+          : 'XOR operation complete',
+        data: { result: text, outputFormat: binaryFallback ? 'hex' : 'text' },
+        rawOutput: text,
+      };
     } catch (error) {
       return errorResult(error);
     }

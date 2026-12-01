@@ -121,15 +121,16 @@ export const hmacGeneratorTool: ToolDefinition = {
   execute: async (inputs) => {
     const message = asString(inputs.message, 'Message');
     const key = asString(inputs.key, 'Secret key', 4096);
-    const algorithm = inputs.algorithm as string;
+    const requested = typeof inputs.algorithm === 'string' ? inputs.algorithm : 'SHA-256';
+    const algorithm = requested === 'SHA-512' ? 'SHA-512' : 'SHA-256';
     try {
       const enc = new TextEncoder();
       const cryptoKey = await crypto.subtle.importKey('raw', enc.encode(key), { name: 'HMAC', hash: algorithm }, false, ['sign']);
       const sig = await crypto.subtle.sign('HMAC', cryptoKey, enc.encode(message));
       const result = Array.from(new Uint8Array(sig)).map(b => b.toString(16).padStart(2, '0')).join('');
       return { success: true, summary: `HMAC-${algorithm}: ${result.substring(0, 32)}...`, data: { hmac: result, algorithm }, rawOutput: result };
-    } catch {
-      return { success: false, summary: 'Error generating HMAC', data: {}, rawOutput: 'Error' };
+    } catch (error) {
+      return errorResult(error, 'HMAC generation failed');
     }
   },
 };

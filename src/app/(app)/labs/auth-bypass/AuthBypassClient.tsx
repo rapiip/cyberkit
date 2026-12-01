@@ -4,31 +4,49 @@ import { useState } from 'react';
 import { motion } from 'framer-motion';
 import { FlaskConical, ArrowLeft, Shield, AlertCircle, CheckCircle, Code } from 'lucide-react';
 import Link from 'next/link';
+import { LabCompleteBanner, useLabProgress } from '@/components/labs/LabProgress';
+
+const LAB_ID = 'auth-bypass';
 
 export default function AuthBypassLab() {
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
   const [activeTab, setActiveTab] = useState<'interactive' | 'vulnerable' | 'secure'>('interactive');
   const [loginStatus, setLoginStatus] = useState<'idle' | 'success' | 'failed'>('idle');
+  const { completed, markComplete } = useLabProgress(LAB_ID);
+
+  /**
+   * Single source of truth for the simulated injection: the login handler, the
+   * query visualizer, and the password-field disable all read from here so they
+   * can never disagree about whether a payload fired.
+   */
+  const isInjectionPayload = (value: string) => {
+    const normalized = value.trim().toLowerCase();
+    if (!normalized) return false;
+    return (
+      normalized.includes("'--") ||
+      normalized.includes("' --") ||
+      normalized.includes("' or '") ||
+      normalized.includes("' or 1=1") ||
+      normalized.includes("' or '1'='1")
+    );
+  };
 
   const handleLogin = (e: React.FormEvent) => {
     e.preventDefault();
-    const userVal = username.trim().toLowerCase();
-
-    // SQL Injection bypass patterns
-    const hasCommentBypass = userVal.includes("'--") || userVal.includes("' --");
-    const hasOrBypass = userVal.includes("' or '") || userVal.includes("' or 1=1") || userVal.includes("' or '1'='1");
-
-    if (hasCommentBypass || hasOrBypass) {
+    if (isInjectionPayload(username)) {
+      markComplete(LAB_ID);
       setLoginStatus('success');
-    } else if (username === 'admin' && password === 'admin123') {
-      setLoginStatus('success');
-    } else {
-      setLoginStatus('failed');
+      return;
     }
+    if (username === 'admin' && password === 'admin123') {
+      setLoginStatus('success');
+      return;
+    }
+    setLoginStatus('failed');
   };
 
-  const isBypassed = username.trim().toLowerCase().includes("'--") || username.trim().toLowerCase().includes("' --") || username.trim().toLowerCase().includes("' or '1'='1");
+  const isBypassed = isInjectionPayload(username);
 
   return (
     <div className="page-shell-tight max-w-5xl space-y-6">
@@ -46,6 +64,8 @@ export default function AuthBypassLab() {
           </p>
         </div>
       </div>
+
+      <LabCompleteBanner completed={completed} />
 
       {/* Tabs */}
       <div className="flex gap-2 border-b border-border pb-px">
@@ -105,8 +125,8 @@ export default function AuthBypassLab() {
                   onChange={(e) => setPassword(e.target.value)}
                   placeholder="Enter password..."
                   className="input-cyber px-4 py-2.5 text-sm font-mono"
-                  disabled={username.includes("'--")}
-                  aria-disabled={username.includes("'--")}
+                  disabled={isBypassed}
+                  aria-disabled={isBypassed}
                 />
               </div>
 
@@ -228,7 +248,7 @@ app.post('/api/login', (req, res) => {
             <h2 className="text-sm font-semibold text-status-pass">Secure Backend Code (Parameterized Queries)</h2>
           </div>
           <p className="text-xs text-muted-foreground">
-            Fix this vulnerability by using **Parameterized Queries** (Prepared Statements). The input parameters are handled strictly as literal values, never as executable SQL instructions.
+            Fix this vulnerability by using <strong className="text-foreground">Parameterized Queries</strong> (Prepared Statements). The input parameters are handled strictly as literal values, never as executable SQL instructions.
           </p>
           <pre className="p-4 bg-background border border-border rounded-lg font-mono text-xs text-status-pass overflow-x-auto">
 {`// Secured Node.js database handler

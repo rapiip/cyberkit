@@ -37,10 +37,15 @@ function extractTtl(values: unknown): number | null {
 }
 
 async function withDnsTimeout<T>(operation: Promise<T>) {
+  let timer: ReturnType<typeof setTimeout> | undefined;
   const timeout = new Promise<never>((_, reject) => {
-    setTimeout(() => reject(new Error('DNS query timed out')), TIMEOUTS.dnsRdapMs);
+    timer = setTimeout(() => reject(new Error('DNS query timed out')), TIMEOUTS.dnsRdapMs);
   });
-  return Promise.race([operation, timeout]);
+  try {
+    return await Promise.race([operation, timeout]);
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+  }
 }
 
 async function resolveRecord(hostname: string, type: SupportedRecord): Promise<RecordResult> {

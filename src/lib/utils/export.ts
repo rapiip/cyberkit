@@ -120,6 +120,8 @@ function gradeColor(grade: string) {
   return [239, 68, 68];
 }
 
+export { downloadTextFile, downloadJsonFile } from './download';
+
 export function exportAuditToPDF(title: string, target: string, content: string) {
   const report = parseAuditMarkdown(title, target, content);
   const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });

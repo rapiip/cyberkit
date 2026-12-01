@@ -2,8 +2,7 @@
 
 import { motion } from 'framer-motion';
 import { Shield, ExternalLink, Globe, Code, Wrench, FlaskConical, FileText } from 'lucide-react';
-import { allToolMetadata } from '@/lib/tools/metadata';
-import { categories } from '@/lib/tools/categories';
+import { catalogStats } from '@/lib/tools/catalog-stats';
 import Link from 'next/link';
 
 const techStack = [
@@ -37,9 +36,9 @@ export default function AboutPage() {
       {/* Stats */}
       <div className="grid grid-cols-2 gap-4 sm:grid-cols-4">
         {[
-          { icon: <Wrench size={20} />, value: allToolMetadata.length, label: 'Tools' },
-          { icon: <Shield size={20} />, value: categories.length, label: 'Categories' },
-          { icon: <FlaskConical size={20} />, value: 4, label: 'Labs' },
+          { icon: <Wrench size={20} />, value: catalogStats.tools, label: 'Tools' },
+          { icon: <Shield size={20} />, value: catalogStats.categories, label: 'Categories' },
+          { icon: <FlaskConical size={20} />, value: catalogStats.labs, label: 'Labs' },
           { icon: <FileText size={20} />, value: '∞', label: 'Reports' },
         ].map((stat, i) => (
           <motion.div key={stat.label} initial={{ opacity: 0, y: 20 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: i * 0.1 }} className="glass-card p-4 text-center">

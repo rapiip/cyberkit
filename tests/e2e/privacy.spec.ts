@@ -56,19 +56,34 @@ test('JWT Inspector redacts sensitive claims and never persists the token', asyn
   expect(await page.evaluate(() => JSON.stringify(localStorage))).not.toContain(token);
 });
 
-test('Cloud Sync encrypts before network transport', async ({ page }) => {
-  let requestBody: Record<string, unknown> | undefined;
+test('Cloud Sync retains its client write key across a lost creation response', async ({ page }) => {
+  const requestBodies: Record<string, unknown>[] = [];
+  let pushCount = 0;
   await page.route('**/api/sync', async (route) => {
-    requestBody = route.request().postDataJSON() as Record<string, unknown>;
+    const requestBody = route.request().postDataJSON() as Record<string, unknown>;
+    requestBodies.push(requestBody);
+    const isRestore = route.request().method() === 'POST';
+    if (!isRestore) pushCount += 1;
+    if (!isRestore && pushCount === 1) {
+      // Simulate Redis committing the first write while the HTTP response is lost.
+      await route.abort('failed');
+      return;
+    }
+    const firstEnvelope = requestBodies.find((body) => 'envelope' in body)?.envelope;
     await route.fulfill({
       status: 200,
       contentType: 'application/json',
-      body: JSON.stringify({
-        success: true,
-        syncedAt: new Date().toISOString(),
-        expiresAt: new Date(Date.now() + 86_400_000).toISOString(),
-        version: 1,
-      }),
+      body: JSON.stringify(
+        isRestore
+          ? { success: true, found: true, expired: false, envelope: firstEnvelope, version: 1 }
+          : {
+              success: true,
+              created: false,
+              syncedAt: new Date().toISOString(),
+              expiresAt: new Date(Date.now() + 86_400_000).toISOString(),
+              version: 1,
+            }
+      ),
     });
   });
 
@@ -76,15 +91,35 @@ test('Cloud Sync encrypts before network transport', async ({ page }) => {
   await page.goto('/settings');
   await page.getByLabel('Sync ID').fill('browser-test-sync');
   await page.getByLabel('Encryption passphrase').fill(passphrase);
-  await page.getByRole('button', { name: 'Push Backup' }).click();
-  await expect(page.getByText('Encrypted backup synced at', { exact: false })).toBeVisible();
+  const pushButton = page.getByRole('button', { name: 'Push Backup' });
+  await pushButton.click();
+  await expect.poll(() => requestBodies.length).toBe(1);
+  await expect(pushButton).toBeEnabled();
 
-  expect(requestBody?.syncId).toBe('browser-test-sync');
-  expect(requestBody).toHaveProperty('envelope');
-  expect(JSON.stringify(requestBody)).not.toContain(passphrase);
-  expect(JSON.stringify(requestBody)).not.toContain('"history":');
-  const envelope = requestBody?.envelope as Record<string, unknown>;
+  const firstPush = requestBodies[0];
+  expect(firstPush.syncId).toBe('browser-test-sync');
+  expect(firstPush).toHaveProperty('envelope');
+  expect(firstPush.writeToken).toMatch(/^[A-Za-z0-9_-]{43}$/);
+  expect(JSON.stringify(firstPush)).not.toContain(passphrase);
+  expect(JSON.stringify(firstPush)).not.toContain('"history":');
+  const envelope = firstPush.envelope as Record<string, unknown>;
   expect(Object.keys(envelope).sort()).toEqual(['ciphertext', 'iv', 'salt', 'timestamp', 'version']);
+  await expect(page.getByLabel('Backup write key (required to replace an existing backup)')).toHaveValue(
+    String(firstPush.writeToken)
+  );
+  expect(
+    await page.evaluate(() => localStorage.getItem('cyberkit:syncWriteToken:v1:browser-test-sync'))
+  ).toBe(firstPush.writeToken);
+
+  await pushButton.click();
+  await expect.poll(() => requestBodies.length).toBe(2);
+  await expect(page.getByText('Encrypted backup synced at', { exact: false })).toBeVisible();
+  expect(requestBodies[1].writeToken).toBe(firstPush.writeToken);
+  expect(JSON.stringify(requestBodies[1])).not.toContain(passphrase);
+
+  await page.getByRole('button', { name: 'Pull Restore' }).click();
+  await expect(page.getByText('Cloud restore completed', { exact: false })).toBeVisible();
+  expect(requestBodies[2]).toEqual({ syncId: 'browser-test-sync' });
 });
 
 test('Secret Scanner keeps findings local and redacted during file scanning', async ({ page }) => {

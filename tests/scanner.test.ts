@@ -6,6 +6,7 @@ import https from 'node:https';
 import { EventEmitter } from 'node:events';
 import {
   assertAllowedOutboundPort,
+  cachedJson,
   clientIpFromRequest,
   consumeRateLimit,
   fetchPublicHttp,
@@ -54,6 +55,68 @@ test('isPrivateIp detects private and loopback ranges', () => {
   assert.equal(isPrivateIp('::ffff:127.0.0.1'), true);
   assert.equal(isPrivateIp('::ffff:10.0.0.1'), true);
   assert.equal(isPrivateIp('::ffff:8.8.8.8'), false);
+  assert.equal(isPrivateIp('::ffff:7f00:1'), true);
+  assert.equal(isPrivateIp('0:0:0:0:0:ffff:0a00:0001'), true);
+  assert.equal(isPrivateIp('::ffff:808:808'), false);
+  assert.equal(isPrivateIp('fe90::1'), true);
+  assert.equal(isPrivateIp('febf::1'), true);
+  assert.equal(isPrivateIp('fc00::1'), true);
+  assert.equal(isPrivateIp('fd00::1'), true);
+  assert.equal(isPrivateIp('ff02::1'), true);
+  assert.equal(isPrivateIp('2001:db8::1'), true);
+  assert.equal(isPrivateIp('2001:1::4'), true);
+  assert.equal(isPrivateIp('2001:100::1'), true);
+  assert.equal(isPrivateIp('2002:0a00:0001::1'), true);
+  assert.equal(isPrivateIp('64:ff9b::a00:1'), true);
+  assert.equal(isPrivateIp('4000::1'), true);
+  assert.equal(isPrivateIp('2001:4860:4860::8888'), false);
+  assert.equal(isPrivateIp('2002:0808:0808::1'), false);
+  assert.equal(isPrivateIp('64:ff9b::808:808'), false);
+  assert.equal(isPrivateIp('2001:20::1'), false);
+  assert.equal(isPrivateIp('2001:1::1'), false);
+  assert.equal(isPrivateIp('2001:3::1'), false);
+  assert.equal(isPrivateIp('2001:4:112::1'), false);
+  assert.equal(isPrivateIp('2001:30::1'), false);
+});
+
+test('cachedJson hashes the complete logical key before using Redis', async () => {
+  resetScannerState();
+  const previousUrl = process.env.UPSTASH_REDIS_REST_URL;
+  const previousToken = process.env.UPSTASH_REDIS_REST_TOKEN;
+  const originalFetch = globalThis.fetch;
+  process.env.UPSTASH_REDIS_REST_URL = 'https://redis.example';
+  process.env.UPSTASH_REDIS_REST_TOKEN = 'test-token';
+
+  const values = new Map<string, string>();
+  const writtenKeys: string[] = [];
+  globalThis.fetch = (async (_input: RequestInfo | URL, init?: RequestInit) => {
+    const [command] = JSON.parse(String(init?.body)) as unknown[][];
+    const [verb, key, value] = command as [string, string, string?];
+    if (verb === 'GET') return Response.json([{ result: values.get(key) ?? null }]);
+    if (verb === 'SET' && value !== undefined) {
+      values.set(key, value);
+      writtenKeys.push(key);
+      return Response.json([{ result: 'OK' }]);
+    }
+    throw new Error(`Unexpected Redis command: ${verb}`);
+  }) as typeof fetch;
+
+  try {
+    const sharedPrefix = `provider:${'a'.repeat(240)}`;
+    const first = await cachedJson(`${sharedPrefix}:one`, 60_000, async () => ({ source: 'one' }));
+    const second = await cachedJson(`${sharedPrefix}:two`, 60_000, async () => ({ source: 'two' }));
+    assert.deepEqual(first, { source: 'one' });
+    assert.deepEqual(second, { source: 'two' });
+    assert.equal(new Set(writtenKeys).size, 2, 'distinct complete keys must use distinct Redis entries');
+    assert.ok(writtenKeys.every((key) => /^cyberkit:cache:sha256:[A-Za-z0-9_-]{43}$/.test(key)));
+  } finally {
+    globalThis.fetch = originalFetch;
+    if (previousUrl === undefined) delete process.env.UPSTASH_REDIS_REST_URL;
+    else process.env.UPSTASH_REDIS_REST_URL = previousUrl;
+    if (previousToken === undefined) delete process.env.UPSTASH_REDIS_REST_TOKEN;
+    else process.env.UPSTASH_REDIS_REST_TOKEN = previousToken;
+    resetScannerState();
+  }
 });
 
 test('clientIpFromRequest ignores proxy headers unless explicitly trusted', () => {
@@ -175,6 +238,15 @@ test('fetchPublicHttp blocks encoded IPs', async () => {
       error instanceof PublicTargetError &&
       error.message.includes('Private, loopback, link-local, multicast, and metadata IP targets are not allowed')
   );
+  // WHATWG URL parsing canonicalizes the dotted mapped form to ::ffff:7f00:1.
+  await assert.rejects(
+    fetchPublicHttp(new URL('http://[::ffff:127.0.0.1]')),
+    (error: unknown) =>
+      error instanceof PublicTargetError &&
+      error.message.includes('Private, loopback, link-local, multicast, and metadata IP targets are not allowed')
+  );
+  await assert.rejects(fetchPublicHttp(new URL('http://[fe90::1]')), PublicTargetError);
+  await assert.rejects(fetchPublicHttp(new URL('http://[ff02::1]')), PublicTargetError);
 });
 
 test('fetchPublicHttp blocks mixed public/private DNS records', async () => {
@@ -343,6 +415,70 @@ test('fetchPublicHttp rejects an oversized content-length before reading a byte'
     await assert.rejects(() => fetchPublicHttp(new URL('https://declared-huge.example.com')), /exceeds limit/i);
     assert.equal(dataEmitted, true, 'fixture emitted data, proving the header check rejected first');
   } finally {
+    dns.promises.lookup = originalLookup;
+    https.request = originalHttpsRequest;
+  }
+});
+
+test('fetchPublicHttp enforces an absolute deadline against trickle responses', async () => {
+  const originalLookup = dns.promises.lookup;
+  const originalHttpsRequest = https.request;
+  let response: http.IncomingMessage | null = null;
+  let interval: ReturnType<typeof setInterval> | undefined;
+  let requestDestroyed = false;
+  let responseDestroyed = false;
+  let chunksEmitted = 0;
+
+  dns.promises.lookup = (async () => [
+    { address: '93.184.216.34', family: 4 },
+  ]) as unknown as typeof dns.promises.lookup;
+
+  https.request = ((_options: https.RequestOptions, callback?: (res: http.IncomingMessage) => void) => {
+    const request = new EventEmitter() as http.ClientRequest;
+    request.write = (() => true) as http.ClientRequest['write'];
+    request.setTimeout = (() => request) as http.ClientRequest['setTimeout'];
+    request.destroy = (() => {
+      requestDestroyed = true;
+      if (interval) clearInterval(interval);
+      return request;
+    }) as http.ClientRequest['destroy'];
+    request.end = (() => {
+      response = new EventEmitter() as http.IncomingMessage;
+      response.statusCode = 200;
+      response.statusMessage = 'OK';
+      response.headers = { 'content-type': 'text/plain' };
+      response.destroy = (() => {
+        responseDestroyed = true;
+        if (interval) clearInterval(interval);
+        return response as http.IncomingMessage;
+      }) as http.IncomingMessage['destroy'];
+      process.nextTick(() => {
+        callback?.(response as http.IncomingMessage);
+        interval = setInterval(() => {
+          chunksEmitted += 1;
+          response?.emit('data', Buffer.from('x'));
+        }, 5);
+      });
+      return request;
+    }) as http.ClientRequest['end'];
+    return request;
+  }) as typeof https.request;
+
+  try {
+    // The deadline is deliberately generous: the assertion below needs several
+    // interval ticks to land inside the window, and a 40 ms window starved the
+    // event loop under a loaded test run, producing zero or one tick and a
+    // spurious failure. What matters is that data keeps arriving while the
+    // absolute deadline still fires.
+    await assert.rejects(
+      () => fetchPublicHttp(new URL('https://trickle.example.com'), {}, 300),
+      (error: unknown) => error instanceof PublicTargetError && error.code === 'HTTP_TIMEOUT'
+    );
+    assert.ok(chunksEmitted > 1, 'the fixture must keep the idle timer active with repeated data');
+    assert.equal(responseDestroyed, true, 'the response must be destroyed at the deadline');
+    assert.equal(requestDestroyed, true, 'the request must be destroyed at the deadline');
+  } finally {
+    if (interval) clearInterval(interval);
     dns.promises.lookup = originalLookup;
     https.request = originalHttpsRequest;
   }

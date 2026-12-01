@@ -101,14 +101,27 @@ export async function enrichIocs(iocs: IocEntry[], signal?: AbortSignal): Promis
     signal,
   });
 
-  const data = (await response.json()) as EnrichmentResponse;
-  if (!data.success) {
+  // A proxy or platform error page is not JSON, so parsing must not be assumed.
+  let data: EnrichmentResponse;
+  try {
+    data = (await response.json()) as EnrichmentResponse;
+  } catch {
+    return {
+      performed: false,
+      reason: `Enrichment endpoint returned an unreadable response (HTTP ${response.status}).`,
+      configuredProviders: [],
+      results: [],
+      skipped,
+    };
+  }
+
+  if (!response.ok || !data.success) {
     return {
       performed: false,
       reason:
         data.errorCode === 'ENRICHMENT_NOT_CONFIGURED'
           ? 'No enrichment provider is configured on this deployment, so nothing left the browser.'
-          : data.message || data.error || 'Enrichment request failed.',
+          : data.message || data.error || `Enrichment request failed (HTTP ${response.status}).`,
       configuredProviders: [],
       results: [],
       skipped,

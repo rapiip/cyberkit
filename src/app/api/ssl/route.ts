@@ -151,12 +151,16 @@ export async function POST(request: Request) {
     }
 
     let keySafety: 'pass' | 'warn' | 'fail' = 'pass';
-    if (keyStrength && keyStrength < 2048) {
+    const isEcKey = Boolean(cert.asn1Curve || cert.nistCurve);
+    const minimumKeyBits = isEcKey ? 256 : 2048;
+    if (keyStrength && keyStrength < minimumKeyBits) {
       score -= 20;
       keySafety = 'fail';
       findings.push({
         rule: 'Weak Public Key Length',
-        impact: `Public key has only ${keyStrength} bits. Modern RSA deployments require at least 2048 bits.`,
+        impact: isEcKey
+          ? `Elliptic curve key has only ${keyStrength} bits. Modern ECDSA deployments require at least 256 bits.`
+          : `Public key has only ${keyStrength} bits. Modern RSA deployments require at least 2048 bits.`,
         severity: 'high',
         scoreDeduction: 20,
       });

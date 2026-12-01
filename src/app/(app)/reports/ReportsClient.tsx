@@ -5,9 +5,11 @@ import { motion } from 'framer-motion';
 import { FileText, Trash2, Download, Copy, Clock, FileDown, Search, X, Eye } from 'lucide-react';
 import { useReportsStore } from '@/lib/store';
 import { exportAuditToPDF } from '@/lib/utils/export';
+import { downloadTextFile } from '@/lib/utils/download';
 import StatePanel from '@/components/ui/StatePanel';
 import type { SavedReport } from '@/lib/tools/types';
 import { createSavedReportExport } from '@/lib/tools/result-model';
+import { formatDateTime } from '@/lib/utils/datetime';
 
 export default function ReportsPage() {
   const { reports, removeReport, clearReports, loadFromStorage } = useReportsStore();
@@ -15,6 +17,7 @@ export default function ReportsPage() {
   const [targetFilter, setTargetFilter] = useState('');
   const [dateFilter, setDateFilter] = useState('');
   const [confirmClear, setConfirmClear] = useState(false);
+  const [status, setStatus] = useState('');
   const closePreviewRef = useRef<HTMLButtonElement>(null);
   const dialogRef = useRef<HTMLDivElement>(null);
 
@@ -75,18 +78,36 @@ export default function ReportsPage() {
   }, [dateFilter, reports, targetFilter]);
 
   const handleCopy = async (content: string) => {
-    await navigator.clipboard.writeText(content);
+    setStatus('');
+    try {
+      await navigator.clipboard.writeText(content);
+      setStatus('Report copied to clipboard.');
+    } catch {
+      setStatus('Clipboard access was blocked. Use the Markdown or JSON download instead.');
+    }
   };
 
   const handleExport = (report: SavedReport, format: 'markdown' | 'json' = report.format) => {
-    const body = format === 'json' ? JSON.stringify(createSavedReportExport(report), null, 2) : report.content;
-    const blob = new Blob([body], { type: format === 'json' ? 'application/json' : 'text/plain' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `${report.title.replace(/\s+/g, '-').toLowerCase()}.${format === 'json' ? 'json' : 'md'}`;
-    a.click();
-    URL.revokeObjectURL(url);
+    setStatus('');
+    try {
+      const body = format === 'json' ? JSON.stringify(createSavedReportExport(report), null, 2) : report.content;
+      downloadTextFile(
+        `${report.title.replace(/\s+/g, '-').toLowerCase()}.${format === 'json' ? 'json' : 'md'}`,
+        body,
+        format === 'json' ? 'application/json' : 'text/markdown;charset=utf-8'
+      );
+    } catch (caught) {
+      setStatus(caught instanceof Error ? caught.message : 'Export failed.');
+    }
+  };
+
+  const handlePdf = (report: SavedReport) => {
+    setStatus('');
+    try {
+      exportAuditToPDF(report.title, report.target, report.content);
+    } catch (caught) {
+      setStatus(caught instanceof Error ? caught.message : 'PDF export failed.');
+    }
   };
 
   return (
@@ -129,6 +150,12 @@ export default function ReportsPage() {
         </div>
       )}
 
+      {status && (
+        <p role="status" aria-live="polite" className="rounded-xl border border-[color:var(--accent-border)] bg-[color:var(--accent-soft)] px-3 py-2 text-xs text-muted-foreground">
+          {status}
+        </p>
+      )}
+
       {reports.length === 0 ? (
         <StatePanel
           icon={<FileText size={24} />}
@@ -153,7 +180,7 @@ export default function ReportsPage() {
               </div>
               <div className="flex items-center gap-2 text-xs text-muted-foreground">
                 <Clock size={10} />
-                <span>{new Date(report.createdAt).toLocaleString()}</span>
+                <span>{formatDateTime(report.createdAt)}</span>
                 <span className="badge badge-cyan text-xs">{report.format}</span>
                 <span>{report.toolsUsed.length} tool(s) used</span>
               </div>
@@ -165,7 +192,7 @@ export default function ReportsPage() {
                 <button onClick={() => handleCopy(report.content)} className="btn-cyber btn-secondary btn-sm" title="Copy report to clipboard" aria-label={`Copy report ${report.title} to clipboard`}><Copy size={12} /> Copy</button>
                 <button onClick={() => handleExport(report, 'markdown')} className="btn-cyber btn-secondary btn-sm" title="Download Markdown" aria-label={`Download ${report.title} as Markdown`}><Download size={12} /> Markdown</button>
                 <button onClick={() => handleExport(report, 'json')} className="btn-cyber btn-secondary btn-sm" title="Download JSON" aria-label={`Download ${report.title} as JSON`}>JSON</button>
-                <button onClick={() => exportAuditToPDF(report.title, report.target, report.content)} className="btn-cyber btn-secondary btn-sm text-cyber-cyan hover:bg-[color:var(--accent-soft)]" title="Export to PDF" aria-label={`Export ${report.title} to PDF`}><FileDown size={12} /> PDF</button>
+                <button onClick={() => handlePdf(report)} className="btn-cyber btn-secondary btn-sm text-cyber-cyan hover:bg-[color:var(--accent-soft)]" title="Export to PDF" aria-label={`Export ${report.title} to PDF`}><FileDown size={12} /> PDF</button>
                 <button onClick={() => removeReport(report.id)} className="btn-cyber btn-ghost btn-sm text-muted-foreground hover:text-cyber-red" title="Delete report" aria-label={`Delete report ${report.title}`}><Trash2 size={12} /> Remove</button>
               </div>
             </motion.div>
@@ -192,7 +219,7 @@ export default function ReportsPage() {
               <button onClick={() => handleCopy(selectedReport.content)} className="btn-cyber btn-secondary btn-sm"><Copy size={12} /> Copy</button>
               <button onClick={() => handleExport(selectedReport, 'markdown')} className="btn-cyber btn-secondary btn-sm"><Download size={12} /> Markdown</button>
               <button onClick={() => handleExport(selectedReport, 'json')} className="btn-cyber btn-secondary btn-sm">JSON</button>
-              <button onClick={() => exportAuditToPDF(selectedReport.title, selectedReport.target, selectedReport.content)} className="btn-cyber btn-primary btn-sm"><FileDown size={12} /> PDF</button>
+              <button onClick={() => handlePdf(selectedReport)} className="btn-cyber btn-primary btn-sm"><FileDown size={12} /> PDF</button>
             </div>
           </div>
         </div>

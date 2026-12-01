@@ -4,6 +4,7 @@ import dns from 'node:dns';
 import http from 'node:http';
 import https from 'node:https';
 import tls from 'node:tls';
+import { createHash } from 'node:crypto';
 import { EventEmitter } from 'node:events';
 import { POST as dnsPost } from '../src/app/api/dns/route';
 import { POST as dohPost } from '../src/app/api/doh/route';
@@ -434,7 +435,7 @@ test('sync route reports missing cloud storage configuration', async () => {
   }
 });
 
-test('sync route stores only the encrypted envelope with retention TTL', async () => {
+test('sync route stores an encrypted record with a hashed write key and retention TTL', async () => {
   const previousUrl = process.env.UPSTASH_REDIS_REST_URL;
   const previousToken = process.env.UPSTASH_REDIS_REST_TOKEN;
   const previousRetention = process.env.CLOUD_SYNC_RETENTION_DAYS;
@@ -449,26 +450,38 @@ test('sync route stores only the encrypted envelope with retention TTL', async (
     salt: 'A'.repeat(22) + '==',
     timestamp: new Date(0).toISOString(),
   };
+  const clientWriteToken = 'c'.repeat(43);
   let redisCommand: unknown[] = [];
   globalThis.fetch = (async (_input, init) => {
     const pipeline = JSON.parse(String(init?.body)) as unknown[][];
     if (pipeline.length === 3 && pipeline[0]?.[0] === 'INCR') {
       return Response.json([{ result: 1 }, { result: 1 }, { result: 60_000 }]);
     }
+    if (pipeline[0]?.[0] === 'GET') return Response.json([{ result: null }]);
     redisCommand = pipeline[0];
     return Response.json([{ result: 'OK' }]);
   }) as typeof fetch;
 
   try {
-    const response = await syncPut(jsonRequest({ syncId: 'device-backup', envelope }));
+    const response = await syncPut(
+      jsonRequest({ syncId: 'device-backup', envelope, writeToken: clientWriteToken })
+    );
     const data = await response.json();
     assert.equal(response.status, 200);
     assert.equal(data.version, 1);
+    assert.equal(data.created, true);
+    assert.equal('writeToken' in data, false, 'the server must not echo a client-generated write key');
+    assert.equal(response.headers.get('cache-control'), 'private, no-store');
     assert.equal(redisCommand[0], 'SET');
     assert.equal(redisCommand[3], 'EX');
     assert.equal(redisCommand[4], 7 * 86_400);
+    assert.equal(redisCommand[5], 'NX');
     const stored = JSON.parse(String(redisCommand[2])) as Record<string, unknown>;
-    assert.deepEqual(Object.keys(stored).sort(), ['ciphertext', 'iv', 'salt', 'timestamp', 'version']);
+    assert.deepEqual(Object.keys(stored).sort(), ['envelope', 'storageVersion', 'writeTokenHash']);
+    assert.match(String(stored.writeTokenHash), /^[0-9a-f]{64}$/);
+    assert.equal(stored.writeTokenHash, createHash('sha256').update(clientWriteToken).digest('hex'));
+    assert.equal(JSON.stringify(stored).includes(clientWriteToken), false);
+    assert.equal((stored.envelope as EncryptedSyncEnvelope).ciphertext, envelope.ciphertext);
     assert.equal(JSON.stringify(redisCommand).includes('passphrase'), false);
     assert.equal(JSON.stringify(redisCommand).includes('"history"'), false);
   } finally {
@@ -479,6 +492,168 @@ test('sync route stores only the encrypted envelope with retention TTL', async (
     else process.env.UPSTASH_REDIS_REST_TOKEN = previousToken;
     if (previousRetention === undefined) delete process.env.CLOUD_SYNC_RETENTION_DAYS;
     else process.env.CLOUD_SYNC_RETENTION_DAYS = previousRetention;
+  }
+});
+
+test('sync route requires the write key and atomically authorizes replacements', async () => {
+  const previousUrl = process.env.UPSTASH_REDIS_REST_URL;
+  const previousToken = process.env.UPSTASH_REDIS_REST_TOKEN;
+  const originalFetch = globalThis.fetch;
+  process.env.UPSTASH_REDIS_REST_URL = 'https://redis.example';
+  process.env.UPSTASH_REDIS_REST_TOKEN = 'test-token';
+  const firstEnvelope: EncryptedSyncEnvelope = {
+    version: 1,
+    ciphertext: 'A'.repeat(32),
+    iv: 'A'.repeat(16),
+    salt: 'A'.repeat(22) + '==',
+    timestamp: new Date(0).toISOString(),
+  };
+  const replacementEnvelope: EncryptedSyncEnvelope = {
+    ...firstEnvelope,
+    ciphertext: 'B'.repeat(32),
+  };
+  let stored: string | null = null;
+  let evalCalls = 0;
+  let changeBeforeEval = false;
+
+  globalThis.fetch = (async (_input, init) => {
+    const pipeline = JSON.parse(String(init?.body)) as unknown[][];
+    if (pipeline.length === 3 && pipeline[0]?.[0] === 'INCR') {
+      return Response.json([{ result: 1 }, { result: 1 }, { result: 60_000 }]);
+    }
+    const [command] = pipeline;
+    const verb = command[0];
+    if (verb === 'GET') return Response.json([{ result: stored }]);
+    if (verb === 'SET' && command.includes('NX')) {
+      if (stored !== null) return Response.json([{ result: null }]);
+      stored = String(command[2]);
+      return Response.json([{ result: 'OK' }]);
+    }
+    if (verb === 'EVAL') {
+      evalCalls += 1;
+      const expected = String(command[4]);
+      const replacement = String(command[5]);
+      if (!stored) return Response.json([{ result: 'MISSING' }]);
+      if (changeBeforeEval) {
+        stored = `${stored} `;
+        changeBeforeEval = false;
+      }
+      if (stored !== expected) return Response.json([{ result: 'CHANGED' }]);
+      stored = replacement;
+      return Response.json([{ result: 'UPDATED' }]);
+    }
+    throw new Error(`Unexpected Redis command: ${String(verb)}`);
+  }) as typeof fetch;
+
+  try {
+    const createdResponse = await syncPut(jsonRequest({ syncId: 'protected-backup', envelope: firstEnvelope }));
+    const created = await createdResponse.json();
+    assert.equal(createdResponse.status, 200);
+    assert.match(created.writeToken, /^[A-Za-z0-9_-]{43}$/);
+    const originalStored = stored;
+
+    const missingKeyResponse = await syncPut(
+      jsonRequest({ syncId: 'protected-backup', envelope: replacementEnvelope })
+    );
+    const missingKey = await missingKeyResponse.json();
+    assert.equal(missingKeyResponse.status, 403);
+    assert.equal(missingKey.errorCode, 'SYNC_WRITE_UNAUTHORIZED');
+    assert.equal(stored, originalStored);
+
+    const wrongKeyResponse = await syncPut(
+      jsonRequest({
+        syncId: 'protected-backup',
+        envelope: replacementEnvelope,
+        writeToken: 'A'.repeat(43),
+      })
+    );
+    assert.equal(wrongKeyResponse.status, 403);
+    assert.equal(stored, originalStored);
+
+    const updatedResponse = await syncPut(
+      jsonRequest({
+        syncId: 'protected-backup',
+        envelope: replacementEnvelope,
+        writeToken: created.writeToken,
+      })
+    );
+    const updated = await updatedResponse.json();
+    assert.equal(updatedResponse.status, 200);
+    assert.equal(updated.created, false);
+    assert.equal('writeToken' in updated, false);
+    assert.equal(evalCalls, 1, 'authorized replacement must use the atomic compare-and-set script');
+    const updatedStored = JSON.parse(String(stored)) as { envelope: EncryptedSyncEnvelope };
+    assert.equal(updatedStored.envelope.ciphertext, replacementEnvelope.ciphertext);
+
+    changeBeforeEval = true;
+    const staleResponse = await syncPut(
+      jsonRequest({
+        syncId: 'protected-backup',
+        envelope: firstEnvelope,
+        writeToken: created.writeToken,
+      })
+    );
+    const stale = await staleResponse.json();
+    assert.equal(staleResponse.status, 409);
+    assert.equal(stale.errorCode, 'SYNC_WRITE_CONFLICT');
+    assert.equal(stale.retryable, true);
+  } finally {
+    globalThis.fetch = originalFetch;
+    if (previousUrl === undefined) delete process.env.UPSTASH_REDIS_REST_URL;
+    else process.env.UPSTASH_REDIS_REST_URL = previousUrl;
+    if (previousToken === undefined) delete process.env.UPSTASH_REDIS_REST_TOKEN;
+    else process.env.UPSTASH_REDIS_REST_TOKEN = previousToken;
+  }
+});
+
+test('sync route keeps legacy backups restorable but refuses unsafe overwrite claims', async () => {
+  const previousUrl = process.env.UPSTASH_REDIS_REST_URL;
+  const previousToken = process.env.UPSTASH_REDIS_REST_TOKEN;
+  const originalFetch = globalThis.fetch;
+  process.env.UPSTASH_REDIS_REST_URL = 'https://redis.example';
+  process.env.UPSTASH_REDIS_REST_TOKEN = 'test-token';
+  const legacyEnvelope: EncryptedSyncEnvelope = {
+    version: 1,
+    ciphertext: 'A'.repeat(32),
+    iv: 'A'.repeat(16),
+    salt: 'A'.repeat(22) + '==',
+    timestamp: new Date().toISOString(),
+  };
+  let writeAttempted = false;
+  globalThis.fetch = (async (_input, init) => {
+    const pipeline = JSON.parse(String(init?.body)) as unknown[][];
+    if (pipeline.length === 3 && pipeline[0]?.[0] === 'INCR') {
+      return Response.json([{ result: 1 }, { result: 1 }, { result: 60_000 }]);
+    }
+    if (pipeline[0]?.[0] === 'GET') {
+      return Response.json([{ result: JSON.stringify(legacyEnvelope) }]);
+    }
+    writeAttempted = true;
+    return Response.json([{ result: 'OK' }]);
+  }) as typeof fetch;
+
+  try {
+    const restoreResponse = await syncPost(jsonRequest({ syncId: 'legacy-backup' }));
+    const restore = await restoreResponse.json();
+    assert.equal(restoreResponse.status, 200);
+    assert.deepEqual(restore.envelope, legacyEnvelope);
+
+    const response = await syncPut(
+      jsonRequest({
+        syncId: 'legacy-backup',
+        envelope: { ...legacyEnvelope, ciphertext: 'B'.repeat(32) },
+      })
+    );
+    const data = await response.json();
+    assert.equal(response.status, 409);
+    assert.equal(data.errorCode, 'SYNC_WRITE_KEY_REQUIRED');
+    assert.equal(writeAttempted, false);
+  } finally {
+    globalThis.fetch = originalFetch;
+    if (previousUrl === undefined) delete process.env.UPSTASH_REDIS_REST_URL;
+    else process.env.UPSTASH_REDIS_REST_URL = previousUrl;
+    if (previousToken === undefined) delete process.env.UPSTASH_REDIS_REST_TOKEN;
+    else process.env.UPSTASH_REDIS_REST_TOKEN = previousToken;
   }
 });
 
@@ -502,7 +677,7 @@ test('sync route rejects plaintext and passphrase fields', async () => {
   }
 });
 
-test('sync restore returns only the encrypted envelope', async () => {
+test('sync restore returns only the encrypted envelope from a protected record', async () => {
   const previousUrl = process.env.UPSTASH_REDIS_REST_URL;
   const previousToken = process.env.UPSTASH_REDIS_REST_TOKEN;
   const originalFetch = globalThis.fetch;
@@ -515,12 +690,17 @@ test('sync restore returns only the encrypted envelope', async () => {
     salt: 'A'.repeat(22) + '==',
     timestamp: new Date().toISOString(),
   };
+  const storedRecord = {
+    storageVersion: 1,
+    envelope,
+    writeTokenHash: 'a'.repeat(64),
+  };
   globalThis.fetch = (async (_input, init) => {
     const pipeline = JSON.parse(String(init?.body)) as unknown[][];
     if (pipeline.length === 3) {
       return Response.json([{ result: 1 }, { result: 1 }, { result: 60_000 }]);
     }
-    return Response.json([{ result: JSON.stringify(envelope) }]);
+    return Response.json([{ result: JSON.stringify(storedRecord) }]);
   }) as typeof fetch;
   try {
     const response = await syncPost(jsonRequest({ syncId: 'device-restore' }));
@@ -531,6 +711,7 @@ test('sync restore returns only the encrypted envelope', async () => {
     assert.equal(data.version, 1);
     assert.deepEqual(data.envelope, envelope);
     assert.equal('data' in data, false);
+    assert.equal('writeTokenHash' in data, false);
   } finally {
     globalThis.fetch = originalFetch;
     if (previousUrl === undefined) delete process.env.UPSTASH_REDIS_REST_URL;

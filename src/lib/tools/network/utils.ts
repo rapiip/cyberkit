@@ -9,10 +9,20 @@ interface ParsedNetworkInput {
 }
 
 function parseIpv4Address(input: string) {
-  const octets = input.split('.').map((part) => Number(part));
-  if (octets.length !== 4 || octets.some((octet) => !Number.isInteger(octet) || octet < 0 || octet > 255)) {
+  const parts = input.split('.');
+  if (parts.length !== 4) {
     throw new Error('Invalid IPv4 address.');
   }
+  const octets = parts.map((part) => {
+    if (!/^\d{1,3}$/.test(part)) {
+      throw new Error('Invalid IPv4 address.');
+    }
+    const octet = Number(part);
+    if (octet < 0 || octet > 255) {
+      throw new Error('Invalid IPv4 address.');
+    }
+    return octet;
+  });
   return octets.reduce((value, octet) => (value << BigInt(8)) + BigInt(octet), ZERO);
 }
 
@@ -29,11 +39,18 @@ function expandIpv6(input: string) {
   if (input.includes(':::')) {
     throw new Error('Invalid IPv6 address.');
   }
-  const [head, tail] = input.split('::');
+  const compressionParts = input.split('::');
+  if (compressionParts.length > 2) {
+    throw new Error('Invalid IPv6 address. "::" may appear at most once.');
+  }
+  const [head, tail] = compressionParts;
   const headParts = head ? head.split(':').filter(Boolean) : [];
   const tailParts = tail ? tail.split(':').filter(Boolean) : [];
   const total = headParts.length + tailParts.length;
   if (total > 8) {
+    throw new Error('Invalid IPv6 address.');
+  }
+  if (compressionParts.length === 1 && total !== 8) {
     throw new Error('Invalid IPv6 address.');
   }
   const zeroFill = input.includes('::') ? new Array(8 - total).fill('0') : [];
@@ -54,12 +71,33 @@ function parseIpv6Address(input: string) {
 }
 
 function formatIpv6Address(input: bigint) {
-  const parts: string[] = [];
+  const groups: number[] = [];
   for (let index = 0; index < 8; index += 1) {
     const shift = BigInt((7 - index) * 16);
-    parts.push(((input >> shift) & BigInt(0xffff)).toString(16));
+    groups.push(Number((input >> shift) & BigInt(0xffff)));
   }
-  return parts.join(':').replace(/\b0(?=[0-9a-f])/g, '');
+  let bestStart = -1;
+  let bestLength = 0;
+  let runStart = -1;
+  let runLength = 0;
+  for (let index = 0; index < groups.length; index += 1) {
+    if (groups[index] === 0) {
+      if (runStart === -1) runStart = index;
+      runLength += 1;
+      if (runLength > bestLength) {
+        bestStart = runStart;
+        bestLength = runLength;
+      }
+    } else {
+      runStart = -1;
+      runLength = 0;
+    }
+  }
+  const hex = groups.map((group) => group.toString(16));
+  if (bestLength < 2) return hex.join(':');
+  const head = hex.slice(0, bestStart).join(':');
+  const tail = hex.slice(bestStart + bestLength).join(':');
+  return `${head}::${tail}`;
 }
 
 function parseAddress(input: string): ParsedNetworkInput {

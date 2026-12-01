@@ -6,8 +6,18 @@ import { AnimatePresence, motion } from 'framer-motion';
 import { Command, Search, Terminal, X } from 'lucide-react';
 import {
   nextSelectionIndex,
+  parseValueCommand,
   searchWorkspaceNavigation,
 } from '@/lib/tools/workspace-navigation';
+import { searchAppPages } from '@/lib/pages';
+
+interface PaletteEntry {
+  key: string;
+  name: string;
+  description: string;
+  href: string;
+  badge: string;
+}
 
 export default function CommandPalette() {
   const [open, setOpen] = useState(false);
@@ -16,8 +26,48 @@ export default function CommandPalette() {
   const inputRef = useRef<HTMLInputElement>(null);
   const dialogRef = useRef<HTMLDivElement>(null);
   const router = useRouter();
-  const results = useMemo(() => searchWorkspaceNavigation(query).slice(0, 8), [query]);
-  const safeSelectedIndex = Math.min(selectedIndex, Math.max(results.length - 1, 0));
+  const valueCommand = useMemo(() => parseValueCommand(query), [query]);
+  const searchResults = useMemo(() => searchWorkspaceNavigation(query).slice(0, 8), [query]);
+  const pageResults = useMemo(() => searchAppPages(query), [query]);
+
+  /**
+   * A value command ("dns example.com") is promoted above plain navigation
+   * matches so pressing Enter runs the capability instead of merely opening it.
+   * Static pages follow the workspace and capability hits: "settings" and
+   * "changelog" are destinations, not capabilities, so they never outrank a
+   * capability that matched the same query.
+   */
+  const entries = useMemo<PaletteEntry[]>(() => {
+    const base: PaletteEntry[] = searchResults.map((result) => ({
+      key: `${result.kind}-${result.id}`,
+      name: result.name,
+      description:
+        result.kind === 'tool' ? `Capability in ${result.workspaceName}` : result.description,
+      href: result.href,
+      badge: result.kind,
+    }));
+    const pages: PaletteEntry[] = pageResults.map((page) => ({
+      key: `page-${page.href}`,
+      name: page.name,
+      description: page.description,
+      href: page.href,
+      badge: 'page',
+    }));
+    const combined = [...base, ...pages].slice(0, 8);
+    if (!valueCommand) return combined;
+    return [
+      {
+        key: 'value-command',
+        name: `Run ${valueCommand.tool.name}`,
+        description: `Prefill with ${valueCommand.value}`,
+        href: valueCommand.href,
+        badge: 'run',
+      },
+      ...combined.slice(0, 7),
+    ];
+  }, [searchResults, pageResults, valueCommand]);
+
+  const safeSelectedIndex = Math.min(selectedIndex, Math.max(entries.length - 1, 0));
 
   const closePalette = useCallback(() => {
     setOpen(false);
@@ -29,22 +79,35 @@ export default function CommandPalette() {
     const handleGlobalKey = (event: KeyboardEvent) => {
       if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'k') {
         event.preventDefault();
-        setOpen((value) => !value);
-      } else if (event.key === 'Escape') {
-        closePalette();
+        if (open) {
+          closePalette();
+        } else {
+          setOpen(true);
+        }
+        return;
       }
-
-      if (open && event.key === 'Tab') {
-        const focusable = dialogRef.current?.querySelectorAll<HTMLElement>(
+      if (!open) return;
+      if (event.key === 'Escape') {
+        closePalette();
+        return;
+      }
+      if (event.key === 'Tab') {
+        const dialog = dialogRef.current;
+        if (!dialog) return;
+        const focusable = dialog.querySelectorAll<HTMLElement>(
           'button, input, [href], [tabindex]:not([tabindex="-1"])'
         );
-        if (!focusable?.length) return;
+        if (!focusable.length) return;
         const first = focusable[0];
         const last = focusable[focusable.length - 1];
-        if (event.shiftKey && document.activeElement === first) {
+        const active = document.activeElement;
+        if (!dialog.contains(active)) {
+          event.preventDefault();
+          (event.shiftKey ? last : first).focus();
+        } else if (event.shiftKey && active === first) {
           event.preventDefault();
           last.focus();
-        } else if (!event.shiftKey && document.activeElement === last) {
+        } else if (!event.shiftKey && active === last) {
           event.preventDefault();
           first.focus();
         }
@@ -53,6 +116,16 @@ export default function CommandPalette() {
     window.addEventListener('keydown', handleGlobalKey);
     return () => window.removeEventListener('keydown', handleGlobalKey);
   }, [closePalette, open]);
+
+  // The palette covers the page, so the page behind it must not scroll.
+  useEffect(() => {
+    if (!open) return;
+    const previousOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    return () => {
+      document.body.style.overflow = previousOverflow;
+    };
+  }, [open]);
 
   useEffect(() => {
     if (open) window.setTimeout(() => inputRef.current?.focus(), 30);
@@ -66,12 +139,12 @@ export default function CommandPalette() {
   const handleKeyDown = (event: React.KeyboardEvent<HTMLInputElement>) => {
     if (event.key === 'ArrowDown') {
       event.preventDefault();
-      setSelectedIndex((index) => nextSelectionIndex(index, 'next', results.length));
+      setSelectedIndex((index) => nextSelectionIndex(index, 'next', entries.length));
     } else if (event.key === 'ArrowUp') {
       event.preventDefault();
-      setSelectedIndex((index) => nextSelectionIndex(index, 'previous', results.length));
-    } else if (event.key === 'Enter' && results[safeSelectedIndex]) {
-      navigate(results[safeSelectedIndex].href);
+      setSelectedIndex((index) => nextSelectionIndex(index, 'previous', entries.length));
+    } else if (event.key === 'Enter' && entries[safeSelectedIndex]) {
+      navigate(entries[safeSelectedIndex].href);
     }
   };
 
@@ -109,8 +182,10 @@ export default function CommandPalette() {
                 onKeyDown={handleKeyDown}
                 placeholder="Jump to a workflow, workspace, or tool"
                 aria-label="Jump to a workflow, workspace, or tool"
+                role="combobox"
+                aria-expanded="true"
                 aria-controls="command-palette-results"
-                aria-activedescendant={results[safeSelectedIndex] ? `command-result-${safeSelectedIndex}` : undefined}
+                aria-activedescendant={entries[safeSelectedIndex] ? `command-result-${safeSelectedIndex}` : undefined}
                 className="flex-1 bg-transparent text-sm outline-none placeholder:text-muted-foreground"
               />
               <button type="button" onClick={closePalette} aria-label="Close command palette" className="p-1 text-muted-foreground hover:text-foreground">
@@ -119,12 +194,12 @@ export default function CommandPalette() {
             </div>
 
             <div id="command-palette-results" role="listbox" className="max-h-80 overflow-y-auto p-2">
-              {results.length > 0 ? (
-                results.map((result, index) => {
+              {entries.length > 0 ? (
+                entries.map((entry, index) => {
                   const active = index === safeSelectedIndex;
                   return (
                     <button
-                      key={`${result.kind}-${result.id}`}
+                      key={entry.key}
                       id={`command-result-${index}`}
                       type="button"
                       role="option"
@@ -135,22 +210,22 @@ export default function CommandPalette() {
                           : 'border-transparent hover:border-[color:var(--accent-border)] hover:bg-surface-hover'
                       }`}
                       onMouseEnter={() => setSelectedIndex(index)}
-                      onClick={() => navigate(result.href)}
+                      onClick={() => navigate(entry.href)}
                     >
                       <span className="min-w-0 flex-1">
-                        <span className="block text-sm font-medium">{result.name}</span>
+                        <span className="block text-sm font-medium">{entry.name}</span>
                         <span className="block truncate text-xs text-muted-foreground">
-                          {result.kind === 'tool' ? `Capability in ${result.workspaceName}` : result.description}
+                          {entry.description}
                         </span>
                       </span>
-                      <span className="badge badge-cyan capitalize">{result.kind}</span>
+                      <span className="badge badge-cyan capitalize">{entry.badge}</span>
                     </button>
                   );
                 })
               ) : (
                 <div className="px-4 py-10 text-center text-sm text-muted-foreground">
                   <Terminal size={24} className="mx-auto mb-2 opacity-40" />
-                  No workspace or capability matched &quot;{query}&quot;.
+                  No workspace, capability, or page matched &quot;{query}&quot;.
                 </div>
               )}
             </div>
@@ -159,6 +234,7 @@ export default function CommandPalette() {
               <span>↑↓ navigate</span>
               <span>↵ open</span>
               <span>esc close</span>
+              <span className="hidden sm:inline">try: whois example.com</span>
             </div>
           </motion.div>
         </motion.div>

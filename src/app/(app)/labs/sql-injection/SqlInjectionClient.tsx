@@ -4,6 +4,9 @@ import { useState } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { FlaskConical, AlertTriangle, Play, Shield, Code, ChevronRight, CheckCircle, Database } from 'lucide-react';
 import Link from 'next/link';
+import { LabCompleteBanner, useLabProgress } from '@/components/labs/LabProgress';
+
+const LAB_ID = 'sql-injection';
 
 const challenges = [
   { 
@@ -37,6 +40,7 @@ export default function SQLiLab() {
   } | null>(null);
   const [activeChallenge, setActiveChallenge] = useState(0);
   const [showSecure, setShowSecure] = useState(false);
+  const { completed, markComplete } = useLabProgress(LAB_ID);
 
   const simulateLogin = () => {
     const userVal = username.trim();
@@ -47,6 +51,7 @@ export default function SQLiLab() {
       // Challenge 1: OR Bypass
       const hasOr = /'\s*OR\s*'\d+'\s*=\s*'\d+'/i.test(userVal) || /'\s*OR\s*\d+\s*=\s*\d+/i.test(userVal);
       if (hasOr) {
+        markComplete(LAB_ID);
         setResult({
           success: true,
           message: '🎉 Level 1 Solved! SQL Authentication Bypass Successful! The OR condition made the WHERE clause evaluate to TRUE for every row.',
@@ -63,6 +68,7 @@ export default function SQLiLab() {
       // Challenge 2: Comment Bypass
       const hasComment = userVal.toLowerCase().startsWith("admin'") && (userVal.includes('--') || userVal.includes('/*'));
       if (hasComment) {
+        markComplete(LAB_ID);
         setResult({
           success: true,
           message: '🎉 Level 2 Solved! Comment-based Bypass Successful! The -- comment truncated the remaining query, ignoring the password check.',
@@ -85,6 +91,7 @@ export default function SQLiLab() {
           { col1: 'john_doe', col2: '$2a$12$J9x1eR5yW4oP1qS2b3v4eOh3sX1q2wZ9...' },
           { col1: 'sec_officer', col2: '$2a$12$K8y9eR5yW4oP1qS2b3v4eOh4sY8q9wA2...' },
         ];
+        markComplete(LAB_ID);
         setResult({
           success: true,
           message: 'Level 3 solved. The vulnerable query accepted an appended result-set shape and exposed simulated records.',
@@ -126,6 +133,8 @@ export default function SQLiLab() {
           <strong className="text-cyber-amber">Educational Sandbox.</strong> No real databases are impacted. Verify your SQL injection skills below.
         </span>
       </div>
+
+      <LabCompleteBanner completed={completed} />
 
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
         {/* Left Side: Challenges list */}

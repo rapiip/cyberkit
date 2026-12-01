@@ -220,6 +220,13 @@ ${(vuln.references || []).slice(0, 5).map((ref) => `- ${ref.url}`).join('\n') ||
           },
         ];
       });
+      if (resData.kevCatalogAvailable === false && (kevOnly || ransomwareOnly)) {
+        items.unshift({
+          label: 'KEV Catalog',
+          value: 'CISA KEV catalog was unavailable, so KEV filters could not be applied reliably',
+          status: 'warn' as const,
+        });
+      }
       if (typeof resData.nextStartIndex === 'number') {
         items.push({
           label: 'Next Start Index',

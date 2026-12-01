@@ -111,6 +111,15 @@ function redactClaims(payload: Record<string, unknown>): Record<string, unknown>
   );
 }
 
+const STRONG_JWT_ALGORITHMS = new Set([
+  'HS256', 'HS384', 'HS512',
+  'RS256', 'RS384', 'RS512',
+  'PS256', 'PS384', 'PS512',
+  'ES256', 'ES384', 'ES512',
+  'EdDSA',
+]);
+const DEPRECATED_JWT_ALGORITHMS = new Set(['HS1', 'RS1', 'ES1', 'MD5']);
+
 function pemToBytes(pem: string): Uint8Array {
   const normalized = pem
     .replace(/-----BEGIN PUBLIC KEY-----/g, '')
@@ -234,8 +243,16 @@ export async function inspectJwt(token: string, options: JwtInspectionOptions = 
   } else if (!signature.length) {
     warnings.push({ id: 'missing-signature', message: 'Signed algorithm has an empty signature.', severity: 'critical' });
   }
-  if (['HS1', 'RS1', 'ES1'].includes(algorithm) || !/^(HS|RS)(256|384|512)$/.test(algorithm)) {
-    warnings.push({ id: 'weak-algorithm', message: `Algorithm ${algorithm} is weak, unknown, or unsupported.`, severity: 'high' });
+  if (DEPRECATED_JWT_ALGORITHMS.has(algorithm)) {
+    warnings.push({ id: 'weak-algorithm', message: `Algorithm ${algorithm} is deprecated and must not be accepted.`, severity: 'high' });
+  } else if (!STRONG_JWT_ALGORITHMS.has(algorithm)) {
+    warnings.push({ id: 'weak-algorithm', message: `Algorithm ${algorithm} is unknown or unsupported by this inspector.`, severity: 'high' });
+  } else if (!/^(HS|RS)(256|384|512)$/.test(algorithm)) {
+    warnings.push({
+      id: 'unverified-algorithm',
+      message: `Algorithm ${algorithm} is acceptable, but this inspector only verifies HS*/RS* signatures.`,
+      severity: 'info',
+    });
   }
   if (exp === undefined) {
     warnings.push({ id: 'missing-exp', message: 'Token has no exp claim.', severity: 'medium' });

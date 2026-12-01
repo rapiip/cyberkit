@@ -110,8 +110,17 @@ const reverseMorseMap = Object.fromEntries(
   Object.entries(morseMap).map(([key, value]) => [value, key])
 );
 
+const BASE64_CHUNK_SIZE = 0x8000;
+
 function bytesToBase64(bytes: Uint8Array) {
-  return btoa(String.fromCharCode(...bytes));
+  if (bytes.length <= BASE64_CHUNK_SIZE) {
+    return btoa(String.fromCharCode(...bytes));
+  }
+  let binary = '';
+  for (let offset = 0; offset < bytes.length; offset += BASE64_CHUNK_SIZE) {
+    binary += String.fromCharCode(...bytes.subarray(offset, offset + BASE64_CHUNK_SIZE));
+  }
+  return btoa(binary);
 }
 
 function base64ToBytes(input: string) {
@@ -366,7 +375,7 @@ export function executeTransformOperationToBytes(
         )
       );
     case 'hex-encode':
-      return textEncoder.encode(toHex(inputBytes, options.separator || ' '));
+      return textEncoder.encode(toHex(inputBytes, options.separator ?? ' '));
     case 'hex-decode':
       return fromHex(bytesToRawString(inputBytes));
     case 'binary-encode':
