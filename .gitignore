@@ -41,6 +41,9 @@ nul
 .env*
 !.env.example
 
+# local Upstash stub data (scripts/upstash-stub.mjs)
+.upstash-stub/
+
 # vercel
 .vercel
 

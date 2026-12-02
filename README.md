@@ -182,7 +182,7 @@ Deeper reading:
 
 **Geolocation over HTTPS.** IP geolocation uses `ipwho.is` over HTTPS. The previous provider refused HTTPS on its free tier, which sent the IP or domain under investigation in cleartext and leaked the subject of the investigation to anyone on the network path.
 
-**Redis is optional but recommended.** With `UPSTASH_REDIS_REST_URL` and `UPSTASH_REDIS_REST_TOKEN`, CyberKit uses Upstash Redis for TTL caching, rate limiting, and Cloud Sync. Without them it falls back to a bounded in-memory cache and rate limiter, and Cloud Sync is disabled.
+**Redis is optional but recommended.** With `UPSTASH_REDIS_REST_URL` and `UPSTASH_REDIS_REST_TOKEN`, CyberKit uses Upstash Redis for TTL caching, rate limiting, and Cloud Sync. Without them it falls back to a bounded in-memory cache and rate limiter, and Cloud Sync is disabled. DNS queries retry transient system-resolver failures against Cloudflare, Google, and Quad9 public recursive DNS.
 
 **Proxy headers require a deliberate opt in.** Headers like `x-forwarded-for` are trusted only when `CYBERKIT_TRUST_PROXY_HEADERS=true`.
 
@@ -207,13 +207,31 @@ See [`.env.example`](.env.example) for the annotated list.
 | `CYBERKIT_TRUST_PROXY_HEADERS` | Trust proxy-supplied client IP headers, default `false` |
 | `CYBERKIT_ALLOWED_OUTBOUND_PORTS` | Comma-separated outbound port allowlist for scans |
 | `NVD_API_KEY` | Higher-rate CVE lookups |
-| `SECURITYTRAILS_API_KEY` | DNS history enrichment |
 | `ABUSEIPDB_API_KEY` | IP reputation enrichment |
 | `SHODAN_API_KEY` | Exposed-service enrichment |
 | `VIRUSTOTAL_API_KEY` | IP and file reputation enrichment |
 | `URLHAUS_AUTH_KEY` | Malicious URL and IP context |
 
 All API keys are optional. Features that depend on a missing key degrade to a clear "not configured" response rather than failing silently.
+
+### Local Redis without an Upstash account
+
+Cloud Sync, Redis-backed caching, and distributed rate limiting need a Redis REST endpoint. For local development, `scripts/upstash-stub.mjs` serves the same REST shape from a single file-backed Node process:
+
+```bash
+npm run redis:stub   # terminal 1, listens on 127.0.0.1:8079
+npm run dev          # terminal 2
+```
+
+It prints the URL and token to paste into `.env.local`:
+
+```bash
+UPSTASH_REDIS_REST_URL=http://127.0.0.1:8079
+UPSTASH_REDIS_REST_TOKEN=cyberkit-local-dev
+```
+
+The token defaults to `cyberkit-local-dev` and can be overridden with `UPSTASH_STUB_TOKEN`. State lives in `.upstash-stub/store.json` (gitignored); `npm run clean:stub` deletes it. The stub implements the command subset CyberKit uses — `GET`, `SET` (`EX`/`PX`/`NX`/`XX`/`GET`/`KEEPTTL`), `INCR`, `EXPIRE`, `PEXPIRE`, `TTL`, `PTTL`, `DEL`, `MGET`, `MSET`, `SCAN`, `EVAL` for the Cloud Sync compare-and-swap script — and is for loopback development only, not a production Redis replacement.
+
 
 ---
 
