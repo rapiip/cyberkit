@@ -11,14 +11,69 @@ import {
   consumeRateLimit,
   fetchPublicHttp,
   fetchPublicHttpWithRedirects,
+  fetchWithTimeout,
   isPrivateIp,
   normalizeHostname,
   normalizeTargetUrl,
+  parseJsonBody,
   PublicTargetError,
   readJsonResponse,
   readTextResponse,
   resetScannerState,
 } from '../src/lib/server/scanner';
+
+test('fetchWithTimeout keeps abort signal active after response headers arrive', async () => {
+  const originalFetch = globalThis.fetch;
+  let signal: AbortSignal | undefined;
+  globalThis.fetch = (async (_input: RequestInfo | URL, init?: RequestInit) => {
+    signal = init?.signal as AbortSignal;
+    return new Response('body');
+  }) as typeof fetch;
+
+  try {
+    const response = await fetchWithTimeout('https://provider.example', {}, 10);
+    assert.equal(response.status, 200);
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    assert.equal(signal?.aborted, true, 'body consumers must retain timeout protection after headers arrive');
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test('parseJsonBody limits declared and streamed request sizes', async () => {
+  const largeContentLength = new Request('http://localhost', {
+    method: 'POST',
+    headers: { 'content-length': '11' },
+    body: '{"x":"123"}',
+  });
+  await assert.rejects(
+    parseJsonBody(largeContentLength, 10),
+    (error: unknown) => error instanceof PublicTargetError && error.status === 413 && error.code === 'PAYLOAD_TOO_LARGE'
+  );
+
+  const streamed = new Request('http://localhost', {
+    method: 'POST',
+    body: new ReadableStream({
+      start(controller) {
+        controller.enqueue(new TextEncoder().encode('{"x":"123"}'));
+        controller.close();
+      },
+    }),
+    ...({ duplex: 'half' } as object),
+  });
+  await assert.rejects(
+    parseJsonBody(streamed, 10),
+    (error: unknown) => error instanceof PublicTargetError && error.status === 413 && error.code === 'PAYLOAD_TOO_LARGE'
+  );
+});
+
+test('parseJsonBody parses valid bounded JSON and rejects malformed JSON', async () => {
+  const valid = new Request('http://localhost', { method: 'POST', body: '{"ok":true}' });
+  assert.deepEqual(await parseJsonBody(valid), { ok: true });
+
+  const invalid = new Request('http://localhost', { method: 'POST', body: '{invalid' });
+  await assert.rejects(parseJsonBody(invalid), /Invalid JSON request body/);
+});
 
 test('normalizeHostname accepts domains and strips URL parts', () => {
   assert.equal(normalizeHostname('HTTPS://Example.COM:443/a?b=1'), 'example.com');
@@ -50,6 +105,9 @@ test('isPrivateIp detects private and loopback ranges', () => {
   assert.equal(isPrivateIp('127.0.0.1'), true);
   assert.equal(isPrivateIp('10.0.0.1'), true);
   assert.equal(isPrivateIp('8.8.8.8'), false);
+  assert.equal(isPrivateIp('198.18.0.1'), true);
+  assert.equal(isPrivateIp('198.19.255.254'), true);
+  assert.equal(isPrivateIp('198.20.0.1'), false);
   assert.equal(isPrivateIp('::1'), true);
   // IPv4-mapped IPv6
   assert.equal(isPrivateIp('::ffff:127.0.0.1'), true);

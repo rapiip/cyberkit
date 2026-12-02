@@ -3,7 +3,6 @@
 import { useEffect, useMemo, useState, type ElementType, type FocusEvent, type KeyboardEvent } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
-import { motion } from 'framer-motion';
 import {
   ArrowRight,
   Bug,
@@ -13,7 +12,6 @@ import {
   Radar,
   Search,
   ShieldCheck,
-  Sparkles,
   TerminalSquare,
 } from 'lucide-react';
 import WorkspaceIcon from '@/components/workspaces/WorkspaceIcon';
@@ -88,11 +86,6 @@ const goalEntries: GoalEntry[] = [
   },
 ];
 
-const fadeUp = {
-  initial: { opacity: 0, y: 16 },
-  animate: { opacity: 1, y: 0 },
-};
-
 export default function Dashboard() {
   const router = useRouter();
   const [searchQuery, setSearchQuery] = useState('');
@@ -127,20 +120,12 @@ export default function Dashboard() {
 
   return (
     <div className="page-shell space-y-9">
-      <motion.header {...fadeUp} transition={{ duration: 0.4 }} className="dashboard-hero">
-        <div className="space-y-4">
-          <div className="flex w-fit items-center gap-2 rounded-full border border-cyber-cyan/15 bg-cyber-cyan/8 px-3 py-1.5 text-xs text-cyber-cyan">
-            <Sparkles size={13} />
-            Analyst workspace
-          </div>
-          <div>
-            <h1 className="max-w-3xl text-3xl font-bold leading-tight md:text-5xl">
-              What do you need to <span className="gradient-text">investigate?</span>
-            </h1>
-            <p className="mt-3 max-w-2xl text-sm leading-6 text-muted-foreground md:text-base">
-              Start with an outcome. CyberKit routes you to a focused workflow while keeping sensitive analysis local by default.
-            </p>
-          </div>
+      <header className="dashboard-hero">
+        <div>
+          <h1 className="text-4xl font-semibold leading-tight tracking-[-.055em] md:text-5xl">Security workbench</h1>
+          <p className="mt-3 max-w-lg text-sm leading-6 text-muted-foreground md:text-base">
+            Find a tool or choose an investigation below.
+          </p>
         </div>
 
         <div className="relative w-full text-left lg:max-w-md" onBlur={handleSearchBlur} onKeyDown={handleSearchKeyDown}>
@@ -149,7 +134,7 @@ export default function Dashboard() {
             value={searchQuery}
             onChange={(event) => setSearchQuery(event.target.value)}
             onFocus={() => setIsSearchOpen(true)}
-            placeholder="Jump to a workflow, workspace, or tool"
+            placeholder="Search workspaces and tools"
             aria-label="Jump to a workflow, workspace, or tool"
             aria-expanded={showSearch}
             aria-controls="dashboard-search-results"
@@ -189,33 +174,30 @@ export default function Dashboard() {
               )}
             </div>
           )}
-          <p className="mt-2 px-1 text-xs text-muted-foreground">Search workspaces and individual capability panels.</p>
         </div>
-      </motion.header>
+      </header>
 
-      <motion.section {...fadeUp} transition={{ duration: 0.4, delay: 0.08 }} aria-labelledby="goal-entry-points">
+      <section aria-labelledby="goal-entry-points">
         <div className="mb-4 flex flex-wrap items-end justify-between gap-2">
           <div>
-            <p className="app-section-label mb-2">Common operations</p>
-            <h2 id="goal-entry-points" className="text-xl font-semibold">Choose the job to run</h2>
-            <p className="mt-1 text-sm text-muted-foreground">Task-first entry points for the most common security workflows.</p>
+            <h2 id="goal-entry-points" className="text-xl font-semibold">Start an investigation</h2>
           </div>
           <Link href="/workspaces" className="flex items-center gap-1 text-sm text-cyber-cyan hover:text-foreground">
             Browse workspace catalog <ArrowRight size={13} />
           </Link>
         </div>
-        <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
+        <div className="grid gap-3 lg:grid-cols-2">
           {goalEntries.map((goal) => {
             const Icon = goal.icon;
             return (
-              <article key={goal.title} className="glass-card interactive-card flex min-h-52 flex-col p-5">
-                <div className="flex h-11 w-11 items-center justify-center rounded-xl border border-cyber-cyan/14 bg-cyber-cyan/8 text-cyber-cyan">
+              <article key={goal.title} className="glass-card grid grid-cols-[auto_1fr] content-start gap-x-4 p-5">
+                <div className="row-span-3 flex h-10 w-10 items-center justify-center rounded-md border border-cyber-cyan/14 bg-cyber-cyan/8 text-cyber-cyan">
                   <Icon size={20} aria-hidden="true" />
                 </div>
-                <h3 className="mt-4 text-base font-semibold tracking-tight">{goal.title}</h3>
-                <p className="mt-2 flex-1 text-sm leading-6 text-muted-foreground">{goal.description}</p>
-                <div className="mt-4 flex flex-wrap items-center gap-3">
-                  <Link href={goal.href} className="btn-cyber btn-primary text-xs">
+                <h3 className="text-base font-semibold tracking-tight">{goal.title}</h3>
+                <p className="col-start-2 mt-1 text-sm leading-6 text-muted-foreground">{goal.description}</p>
+                <div className="col-start-2 mt-3 flex flex-wrap items-center gap-3">
+                  <Link href={goal.href} className="inline-flex min-h-8 items-center gap-2 text-sm font-medium text-cyber-cyan hover:underline">
                     {goal.action} <ArrowRight size={13} />
                   </Link>
                   {goal.secondary && (
@@ -228,13 +210,12 @@ export default function Dashboard() {
             );
           })}
         </div>
-      </motion.section>
+      </section>
 
-      <motion.section {...fadeUp} transition={{ duration: 0.4, delay: 0.14 }} aria-labelledby="priority-workspaces">
+      <section aria-labelledby="priority-workspaces">
         <div className="mb-4">
-          <p className="app-section-label mb-2">Workspace index</p>
           <h2 id="priority-workspaces" className="text-xl font-semibold">Browse by workspace</h2>
-          <p className="mt-1 text-sm text-muted-foreground">Use this when you already know the workflow family and want direct access.</p>
+          <p className="mt-1 text-sm text-muted-foreground">Open a frequently used workspace directly.</p>
         </div>
         <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
           {priorityWorkspaces.map((workspace) => (
@@ -253,7 +234,7 @@ export default function Dashboard() {
             </Link>
           ))}
         </div>
-      </motion.section>
+      </section>
 
       {entries.length > 0 && (
         <section aria-labelledby="recent-activity">

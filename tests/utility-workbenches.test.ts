@@ -40,6 +40,10 @@ test('network helpers support IPv6 CIDR and subnet notation', () => {
   const subnet = analyzeSubnet('2001:db8::1', '/128');
   assert.equal(subnet.hostCount, '1');
   assert.equal(subnet.rangeStart, subnet.rangeEnd);
+
+  assert.throws(() => analyzeCidr('1:2:3:4:5:6:7:8::/64'), /Invalid IPv6 address/);
+  assert.throws(() => analyzeCidr('1:2:3:4:5:6:7:8:9::/64'), /Invalid IPv6 address/);
+  assert.throws(() => analyzeCidr('1:2:3:4:5:6:7:8:9/128'), /Invalid IPv6 address/);
 });
 
 test('transform engine supports round trips and explicit failures', () => {
@@ -51,6 +55,8 @@ test('transform engine supports round trips and explicit failures', () => {
 
   assert.throws(() => executeTransformOperation('binary-decode', '101'), /8-bit/i);
   assert.throws(() => executeTransformOperation('unicode-decode', '0041'), /Unicode input/i);
+  assert.throws(() => executeTransformOperation('hex-decode', 'zz 48 65'), /Invalid hex input/i);
+  assert.equal(executeTransformOperation('hex-decode', '0x48 65:6c6c6f').output, 'Hello');
 });
 
 test('transform pipeline composes steps and suggestions are heuristic only', () => {

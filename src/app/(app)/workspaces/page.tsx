@@ -26,11 +26,9 @@ export default function WorkspacesPage() {
     <div className="page-shell space-y-10">
       <header className="catalog-hero">
         <div className="max-w-3xl space-y-3">
-          <p className="app-section-label">Workspace catalog</p>
-          <h1 className="text-3xl font-bold md:text-4xl">Choose a security workflow</h1>
+          <h1 className="text-4xl font-semibold tracking-[-.055em] md:text-5xl">Security workspaces</h1>
           <p className="text-sm leading-6 text-muted-foreground md:text-base">
-          CyberKit groups related capabilities around an outcome. Simple encoders, generators,
-            references, and classical decoders remain available as utility panels inside each workspace.
+            Choose a workflow to see its tools, from website audits to local file analysis.
           </p>
         </div>
         <div className="catalog-count" aria-label={`${workspaceRegistry.length} focused workspaces`}>
@@ -43,9 +41,8 @@ export default function WorkspacesPage() {
         <section key={maturity} aria-labelledby={`${maturity}-workspaces`}>
           <div className="mb-4 flex flex-wrap items-end justify-between gap-2">
             <div>
-              <p className="app-section-label mb-2">{maturity === 'core' ? 'Recommended' : 'Specialized'}</p>
               <h2 id={`${maturity}-workspaces`} className="text-xl font-semibold">
-                {maturity === 'core' ? 'Core' : 'Utility'}
+                {maturity === 'core' ? 'Core workflows' : 'Utility workbenches'}
               </h2>
               <p className="mt-1 text-sm text-muted-foreground">{maturityCopy[maturity]}</p>
             </div>
@@ -56,18 +53,18 @@ export default function WorkspacesPage() {
               <Link
                 key={workspace.id}
                 href={workspace.canonicalPath}
-                className="glass-card interactive-card group flex min-h-52 flex-col p-5 transition-all hover:border-[color:var(--accent-border)]"
+                data-workspace={workspace.id}
+                className="workspace-entry glass-card interactive-card group flex min-h-48 flex-col p-5 transition-all hover:border-[color:var(--accent-border)]"
               >
                 <div className="flex items-start justify-between gap-3">
-                  <div className="flex h-11 w-11 items-center justify-center rounded-xl border border-[color:var(--accent-border)] bg-[color:var(--accent-soft)] text-cyber-cyan">
+                  <div className="workspace-glyph">
                     <WorkspaceIcon name={workspace.icon} />
                   </div>
                   <div className="flex gap-2">
                     {workspace.priority && <span className="badge badge-green">Priority</span>}
-                    <span className="badge badge-cyan capitalize">{workspace.maturity}</span>
                   </div>
                 </div>
-                <h3 className="mt-5 font-semibold transition-colors group-hover:text-foreground">
+                <h3 className="mt-5 text-lg font-semibold tracking-tight transition-colors group-hover:text-foreground">
                   {workspace.name}
                 </h3>
                 <p className="mt-2 flex-1 text-sm leading-6 text-muted-foreground">

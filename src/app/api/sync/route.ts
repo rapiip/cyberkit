@@ -17,6 +17,7 @@ import {
 } from '@/lib/security/cloud-sync';
 
 const DEFAULT_RETENTION_DAYS = 30;
+const SYNC_MAX_REQUEST_BYTES = 7 * 1024 * 1024;
 const SYNC_RECORD_VERSION = 1;
 const WRITE_TOKEN_PATTERN = /^[A-Za-z0-9_-]{43}$/;
 const WRITE_TOKEN_HASH_PATTERN = /^[0-9a-f]{64}$/;
@@ -201,7 +202,10 @@ export async function PUT(request: Request) {
     if (!redisConfig()) {
       return errorResponse('Cloud sync storage is not configured.', 503, 'SYNC_NOT_CONFIGURED', true);
     }
-    const body = await parseJsonBody<{ syncId?: unknown; envelope?: unknown; writeToken?: unknown }>(request);
+    const body = await parseJsonBody<{ syncId?: unknown; envelope?: unknown; writeToken?: unknown }>(
+      request,
+      SYNC_MAX_REQUEST_BYTES
+    );
     if (Object.keys(body).some((key) => key !== 'syncId' && key !== 'envelope' && key !== 'writeToken')) {
       throw new PublicTargetError(
         'Cloud backup accepts only a Sync ID, encrypted envelope, and backup write key.',

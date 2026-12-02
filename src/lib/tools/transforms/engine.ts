@@ -145,11 +145,13 @@ function decodeUtf8(bytes: Uint8Array) {
 }
 
 function fromHex(input: string) {
-  const cleaned = input.replace(/0x/gi, '').replace(/[^0-9a-fA-F]/g, '');
-  if (!cleaned || cleaned.length % 2 !== 0 || /[^0-9a-fA-F]/.test(cleaned)) {
+  const cleaned = input.trim();
+  const isValid = /^(?:0x)?(?:[0-9a-fA-F]{2})+(?:(?:\s+|:)\s*(?:0x)?(?:[0-9a-fA-F]{2})+)*$/i.test(cleaned);
+  if (!isValid) {
     throw new Error('Invalid hex input. Use complete byte pairs such as 48 65 6c 6c 6f.');
   }
-  const pairs = cleaned.match(/.{1,2}/g) || [];
+  const compact = cleaned.replace(/0x/gi, '').replace(/[\s:]/g, '');
+  const pairs = compact.match(/.{2}/g) || [];
   return Uint8Array.from(pairs.map((pair) => parseInt(pair, 16)));
 }
 

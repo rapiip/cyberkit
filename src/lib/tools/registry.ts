@@ -1,7 +1,7 @@
 import { allToolMetadata, getToolMetadataBySlug } from './metadata';
 import { normalizeToolResult } from './result-model';
 import { getWorkspaceById, type WorkspaceId } from './workspaces';
-import type { LoadedToolDefinition, ToolDefinition } from './types';
+import type { LoadedToolDefinition, ToolDefinition, ToolExecutionContext } from './types';
 
 type ExecutorLoader = () => Promise<ToolDefinition[]>;
 
@@ -74,7 +74,8 @@ export async function loadToolExecutor(slug: string): Promise<LoadedToolDefiniti
 
   return {
     ...metadata,
-    execute: async (inputs) => normalizeToolResult(await executable.execute(inputs)),
+    execute: async (inputs, context?: ToolExecutionContext) =>
+      normalizeToolResult(await executable.execute(inputs, context)),
   };
 }
 

@@ -47,7 +47,7 @@ function expandIpv6(input: string) {
   const headParts = head ? head.split(':').filter(Boolean) : [];
   const tailParts = tail ? tail.split(':').filter(Boolean) : [];
   const total = headParts.length + tailParts.length;
-  if (total > 8) {
+  if (total > 8 || (compressionParts.length === 2 && total >= 8)) {
     throw new Error('Invalid IPv6 address.');
   }
   if (compressionParts.length === 1 && total !== 8) {

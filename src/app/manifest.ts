@@ -7,7 +7,7 @@ export default function manifest(): MetadataRoute.Manifest {
     description: 'A unified cybersecurity toolkit for defensive analysis and learning.',
     start_url: '/',
     display: 'standalone',
-    background_color: '#06080f',
-    theme_color: '#00f0ff',
+    background_color: '#15151c',
+    theme_color: '#15151c',
   };
 }

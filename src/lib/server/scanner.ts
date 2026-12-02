@@ -244,12 +244,7 @@ export interface CyberKitRequestInit extends RequestInit {
 }
 
 export async function fetchWithTimeout(input: string | URL, init: CyberKitRequestInit = {}, timeoutMs = TIMEOUTS.httpMs) {
-  const timeout = withTimeoutSignal(timeoutMs);
-  try {
-    return await fetch(input, { redirect: 'manual', ...init, signal: timeout.signal });
-  } finally {
-    timeout.clear();
-  }
+  return fetch(input, { redirect: 'manual', ...init, signal: AbortSignal.timeout(timeoutMs) });
 }
 
 export async function fetchWithRetry(
@@ -420,6 +415,7 @@ function isPrivateIpv4(ip: string) {
     [0xac100000, 0xac1fffff],
     [0xc0a80000, 0xc0a8ffff],
     [0x64400000, 0x647fffff],
+    [0xc6120000, 0xc613ffff],
     [0xc0000000, 0xc00000ff],
     [0xc0000200, 0xc00002ff],
     [0xc6336400, 0xc63364ff],
@@ -909,9 +905,46 @@ export function rateLimitResponse(retryAfter: number) {
   );
 }
 
-export async function parseJsonBody<T extends Record<string, unknown>>(request: Request) {
+export async function parseJsonBody<T extends Record<string, unknown>>(request: Request, maxBytes = 1024 * 1024) {
+  const declaredLength = request.headers.get('content-length');
+  const contentLength = declaredLength === null ? 0 : Number(declaredLength);
+  if (declaredLength !== null && (!Number.isSafeInteger(contentLength) || contentLength < 0)) {
+    throw new PublicTargetError('Invalid Content-Length header', 400, 'INVALID_CONTENT_LENGTH');
+  }
+  if (contentLength > maxBytes) {
+    throw new PublicTargetError(`Request body exceeds limit of ${maxBytes} bytes`, 413, 'PAYLOAD_TOO_LARGE');
+  }
+
+  const reader = request.body?.getReader();
+  if (!reader) throw new PublicTargetError('Invalid JSON request body');
+
+  const chunks: Uint8Array[] = [];
+  let total = 0;
   try {
-    return (await request.json()) as T;
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (!value) continue;
+      total += value.byteLength;
+      if (total > maxBytes) {
+        await reader.cancel().catch(() => undefined);
+        throw new PublicTargetError(`Request body exceeds limit of ${maxBytes} bytes`, 413, 'PAYLOAD_TOO_LARGE');
+      }
+      chunks.push(value);
+    }
+  } catch (error) {
+    if (error instanceof PublicTargetError) throw error;
+    throw new PublicTargetError('Invalid JSON request body');
+  }
+
+  try {
+    const bytes = new Uint8Array(total);
+    let offset = 0;
+    for (const chunk of chunks) {
+      bytes.set(chunk, offset);
+      offset += chunk.byteLength;
+    }
+    return JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes)) as T;
   } catch {
     throw new PublicTargetError('Invalid JSON request body');
   }

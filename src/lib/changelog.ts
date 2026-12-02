@@ -16,6 +16,33 @@ export interface ChangelogEntry {
 
 export const changelog: ChangelogEntry[] = [
   {
+    version: '0.3.1',
+    date: '2026-12-02',
+    summary: 'Hardening pass across the scanner and API request handling.',
+    changes: [
+      {
+        kind: 'fixed',
+        text: 'Every JSON endpoint now caps the request body, rejecting oversized payloads with 413 instead of buffering them; Cloud Sync keeps its larger envelope allowance and still refuses anything past it before storage is touched.',
+      },
+      {
+        kind: 'fixed',
+        text: 'Provider fetches keep their abort deadline after response headers arrive, so a stalled body can no longer hold a route handler open.',
+      },
+      {
+        kind: 'fixed',
+        text: 'The SSRF filter now blocks the reserved 198.18.0.0/15 range.',
+      },
+      {
+        kind: 'fixed',
+        text: 'File and IOC tools receive the workspace cancel signal and progress callbacks, so Cancel aborts the analysis instead of leaving it running.',
+      },
+      {
+        kind: 'fixed',
+        text: 'Hex decoding rejects stray characters instead of silently dropping them, the CVE lookup applies its severity filter to direct CVE ID queries, and IPv6 parsing rejects addresses with a redundant or overflowing "::".',
+      },
+    ],
+  },
+  {
     version: '0.3.0',
     date: '2026-12-01',
     summary: 'Deep security posture scanning with comparable baselines.',

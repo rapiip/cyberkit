@@ -248,7 +248,7 @@ export function CommandPaletteTrigger() {
     <button
       type="button"
       onClick={() => window.dispatchEvent(new KeyboardEvent('keydown', { key: 'k', ctrlKey: true }))}
-      className="flex items-center gap-2 rounded-xl border border-border bg-surface px-3 py-1.5 text-xs text-muted-foreground transition-all hover:border-[color:var(--accent-border)] hover:bg-surface-hover hover:text-foreground"
+      className="flex min-h-11 items-center gap-2 rounded-md border border-border bg-surface px-3 py-1.5 md:min-h-9 text-xs text-muted-foreground transition-all hover:border-[color:var(--accent-border)] hover:bg-surface-hover hover:text-foreground"
       aria-label="Open command palette"
     >
       <Search size={14} />

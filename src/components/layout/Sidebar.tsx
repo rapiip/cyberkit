@@ -1,6 +1,8 @@
 'use client';
 
 import Link from 'next/link';
+import BrandMark from '@/components/BrandMark';
+import { CommandPaletteTrigger } from '@/components/layout/CommandPalette';
 import { usePathname } from 'next/navigation';
 import { useEffect, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'framer-motion';
@@ -81,15 +83,16 @@ export default function Sidebar() {
           href={item.href}
           onClick={() => setMobileOpen(false)}
           aria-current={active ? 'page' : undefined}
+          aria-label={item.label}
           title={isCollapsed ? item.label : undefined}
-          className={`group relative flex items-center gap-3 rounded-xl px-3 py-2.5 text-sm font-medium transition-colors ${
+          className={`group relative flex items-center gap-3 rounded-lg px-3 py-2.5 text-sm font-medium transition-colors ${
             active ? 'text-cyber-cyan' : 'text-muted-foreground hover:bg-surface-hover hover:text-foreground'
           }`}
         >
           {active && (
             <motion.span
               layoutId={isCollapsed ? 'desktopNavIndicator' : undefined}
-              className="absolute inset-0 rounded-xl border border-cyber-cyan/18 bg-cyber-cyan/10"
+              className="absolute inset-0 rounded-lg border border-cyber-cyan/18 bg-cyber-cyan/10"
             />
           )}
           <Icon size={18} className="relative z-10 shrink-0" aria-hidden="true" />
@@ -100,24 +103,19 @@ export default function Sidebar() {
 
   const sidebarContent = (isCollapsed: boolean) => (
     <div className="flex h-full flex-col overflow-hidden">
-      <div className="flex h-16 shrink-0 items-center gap-3 border-b border-border px-4">
-        <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-cyber-cyan/16 bg-cyber-cyan/10 text-sm font-bold text-cyber-cyan">
-          CK
-        </div>
-        {!isCollapsed && (
-          <div className="min-w-0">
-            <span className="block text-sm font-semibold tracking-tight text-foreground">CyberKit</span>
-            <span className="block text-xs text-muted-foreground">Stealth Console workspace</span>
-          </div>
-        )}
+      <div className="flex h-[68px] shrink-0 items-center border-b border-border px-5">
+        <Link href="/" aria-label="CyberKit home" className="flex items-center gap-2">
+          <BrandMark />
+          {!isCollapsed && <span className="text-[23px] font-semibold tracking-[-.065em]">CyberKit</span>}
+        </Link>
       </div>
 
       <nav aria-label="Primary navigation" className="flex-1 overflow-y-auto px-2 py-4 scrollbar-thin">
-        {!isCollapsed && <p className="app-section-label px-3 pb-2">Operate</p>}
+        {!isCollapsed && <p className="app-section-label px-3 pb-2">Console</p>}
         <div className="space-y-1">{renderNavigation(primaryNavigation, isCollapsed)}</div>
 
         <div className="my-4 border-t border-border/70" />
-        {!isCollapsed && <p className="app-section-label px-3 pb-2">Investigate</p>}
+        {!isCollapsed && <p className="app-section-label px-3 pb-2">Tools & library</p>}
         <div className="space-y-1">{renderNavigation(secondaryNavigation, isCollapsed)}</div>
       </nav>
 
@@ -136,16 +134,14 @@ export default function Sidebar() {
 
   return (
     <>
-      <button
-        ref={openButtonRef}
-        type="button"
-        className="fixed left-3 top-3 z-50 rounded-xl border border-border bg-surface/95 p-2.5 text-cyber-cyan shadow-[0_8px_24px_rgba(0,0,0,0.28)] backdrop-blur-md transition-all hover:border-cyber-cyan/25 hover:text-foreground md:hidden"
-        onClick={() => setMobileOpen(true)}
-        aria-label="Open navigation menu"
-        aria-expanded={mobileOpen}
-      >
-        <Menu size={20} />
-      </button>
+      <div className="fixed inset-x-0 top-0 z-30 flex h-14 items-center justify-between border-b border-border bg-surface px-3 md:hidden">
+        <button ref={openButtonRef} type="button"
+          className="flex min-h-11 items-center gap-2 px-1 text-foreground"
+          onClick={() => setMobileOpen(true)} aria-label="Open navigation menu" aria-expanded={mobileOpen}>
+          <Menu size={20} /><span className="text-lg font-semibold tracking-tight">CyberKit</span>
+        </button>
+        <CommandPaletteTrigger />
+      </div>
 
       <AnimatePresence>
         {mobileOpen && (
@@ -170,7 +166,7 @@ export default function Sidebar() {
               <button
                 ref={closeButtonRef}
                 type="button"
-                className="absolute right-4 top-4 z-10 text-muted-foreground hover:text-foreground"
+                className="absolute right-2 top-3 z-10 grid size-11 place-items-center text-muted-foreground hover:text-foreground"
                 onClick={() => {
                   setMobileOpen(false);
                   openButtonRef.current?.focus();
@@ -187,7 +183,7 @@ export default function Sidebar() {
 
       <motion.aside
         initial={false}
-        animate={{ width: collapsed ? 72 : 260 }}
+        animate={{ width: collapsed ? 72 : 232 }}
         transition={{ type: 'spring', stiffness: 220, damping: 26 }}
         className="fixed left-0 top-0 z-30 hidden h-screen flex-col border-r border-border bg-surface md:flex"
       >
@@ -195,7 +191,7 @@ export default function Sidebar() {
       </motion.aside>
       <motion.div
         initial={false}
-        animate={{ width: collapsed ? 72 : 260 }}
+        animate={{ width: collapsed ? 72 : 232 }}
         transition={{ type: 'spring', stiffness: 220, damping: 26 }}
         className="hidden shrink-0 md:block"
       />

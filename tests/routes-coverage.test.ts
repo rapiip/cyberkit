@@ -737,6 +737,44 @@ test('cve route merges NVD results with the CISA KEV catalog', async () => {
   }
 });
 
+test('cve route applies severity filter to direct CVE ID lookups', async () => {
+  const originalFetch = globalThis.fetch;
+  resetScannerState();
+  let nvdUrl = '';
+  globalThis.fetch = (async (input: RequestInfo | URL) => {
+    const url = String(input);
+    if (url.includes('services.nvd.nist.gov')) {
+      nvdUrl = url;
+      return Response.json({
+        totalResults: 1,
+        vulnerabilities: [{
+          cve: {
+            id: 'CVE-2026-4444',
+            published: '2026-01-01T00:00:00.000',
+            lastModified: '2026-01-02T00:00:00.000',
+            descriptions: [{ lang: 'en', value: 'Low severity fixture.' }],
+            metrics: { cvssMetricV31: [{ cvssData: { baseSeverity: 'LOW', baseScore: 2.1 } }] },
+            references: [],
+          },
+        }],
+      });
+    }
+    return Response.json({ vulnerabilities: [] });
+  }) as typeof fetch;
+
+  try {
+    const response = await cvePost(jsonRequest({ query: 'CVE-2026-4444', severity: 'CRITICAL' }));
+    const data = await response.json();
+    assert.equal(response.status, 200);
+    assert.equal(new URL(nvdUrl).searchParams.get('cveId'), 'CVE-2026-4444');
+    assert.equal(data.filters.severity, 'CRITICAL');
+    assert.equal(data.vulnerabilities.length, 0);
+  } finally {
+    globalThis.fetch = originalFetch;
+    resetScannerState();
+  }
+});
+
 test('cve route applies the KEV-only filter', async () => {
   const originalFetch = globalThis.fetch;
   // The KEV catalog is cached under a single key, so a prior test's catalog would

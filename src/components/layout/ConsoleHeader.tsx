@@ -1,5 +1,6 @@
 'use client';
 
+import { ChevronRight } from 'lucide-react';
 import { usePathname } from 'next/navigation';
 import { CommandPaletteTrigger } from '@/components/layout/CommandPalette';
 
@@ -26,8 +27,9 @@ export default function ConsoleHeader() {
 
   return (
     <header className="console-header hidden md:flex">
-      <div className="min-w-0">
+      <div className="flex min-w-0 items-center gap-2">
         <p className="console-eyebrow">{context.section}</p>
+        <ChevronRight size={13} className="text-muted-foreground" aria-hidden="true" />
         <p className="truncate text-sm font-semibold text-foreground">{context.page}</p>
       </div>
       <div className="ml-auto flex items-center gap-3">

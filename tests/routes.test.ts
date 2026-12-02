@@ -415,6 +415,46 @@ test('pwned password route returns a parsed HIBP range without matching suffixes
   }
 });
 
+test('sync route rejects an oversized backup payload before touching storage', async () => {
+  const previousUrl = process.env.UPSTASH_REDIS_REST_URL;
+  const previousToken = process.env.UPSTASH_REDIS_REST_TOKEN;
+  process.env.UPSTASH_REDIS_REST_URL = 'https://redis.example';
+  process.env.UPSTASH_REDIS_REST_TOKEN = 'test-token';
+
+  const originalFetch = globalThis.fetch;
+  let redisCalls = 0;
+  globalThis.fetch = (async () => {
+    redisCalls += 1;
+    return Response.json([{ result: null }]);
+  }) as typeof fetch;
+
+  try {
+    const response = await syncPut(
+      jsonRequest({
+        syncId: 'oversized-backup',
+        writeToken: 'a'.repeat(43),
+        envelope: {
+          version: 1,
+          ciphertext: 'A'.repeat(8 * 1024 * 1024),
+          iv: 'AAAAAAAAAAAAAAAA',
+          salt: 'AAAAAAAAAAAAAAAAAAAAAA==',
+          timestamp: new Date().toISOString(),
+        },
+      })
+    );
+    assert.equal(response.status, 413);
+    const data = await response.json();
+    assert.equal(data.errorCode, 'PAYLOAD_TOO_LARGE');
+    assert.equal(redisCalls, 0, 'storage must not be touched for an oversized payload');
+  } finally {
+    globalThis.fetch = originalFetch;
+    if (previousUrl === undefined) delete process.env.UPSTASH_REDIS_REST_URL;
+    else process.env.UPSTASH_REDIS_REST_URL = previousUrl;
+    if (previousToken === undefined) delete process.env.UPSTASH_REDIS_REST_TOKEN;
+    else process.env.UPSTASH_REDIS_REST_TOKEN = previousToken;
+  }
+});
+
 test('sync route reports missing cloud storage configuration', async () => {
   const previousUrl = process.env.UPSTASH_REDIS_REST_URL;
   const previousToken = process.env.UPSTASH_REDIS_REST_TOKEN;

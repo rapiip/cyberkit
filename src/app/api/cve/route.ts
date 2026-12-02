@@ -184,6 +184,7 @@ export async function POST(request: Request) {
           cisaKev,
         };
       })
+      .filter((item) => !severityFilter || item.cvss?.baseSeverity?.toUpperCase() === severityFilter)
       .filter((item) => !body.kevOnly || item.cisaKev)
       .filter((item) => !body.ransomwareOnly || item.cisaKev?.knownRansomwareCampaignUse === 'Known');
 

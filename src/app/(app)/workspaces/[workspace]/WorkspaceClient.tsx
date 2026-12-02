@@ -68,12 +68,12 @@ export default function WorkspaceClient({ workspace, tools }: WorkspaceClientPro
   };
 
   return (
-    <div className="page-shell space-y-6">
+    <div className="page-shell space-y-6" data-workspace={workspace.id}>
       <header className="glass-card relative overflow-hidden p-6 md:p-8">
-        <div className="absolute inset-y-0 right-0 w-1/3 bg-gradient-to-l from-[color:var(--accent-soft)] to-transparent" />
+        <div className="workspace-header-pattern" aria-hidden="true" />
         <div className="relative flex flex-col gap-5 lg:flex-row lg:items-start lg:justify-between">
           <div className="flex min-w-0 items-start gap-4">
-            <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl border border-[color:var(--accent-border)] bg-[color:var(--accent-soft)] text-cyber-cyan">
+            <div className="workspace-glyph">
               <Icon size={24} />
             </div>
             <div>
@@ -89,7 +89,7 @@ export default function WorkspaceClient({ workspace, tools }: WorkspaceClientPro
                 </span>
                 {workspace.priority && <span className="badge badge-amber">Priority workflow</span>}
               </div>
-              <h1 className="text-2xl font-bold md:text-3xl">{workspace.name}</h1>
+              <h1 className="text-2xl font-semibold tracking-[-.045em] md:text-4xl">{workspace.name}</h1>
               <p className="mt-2 max-w-3xl text-sm leading-relaxed text-muted-foreground">
                 {workspace.description}
               </p>
@@ -140,17 +140,17 @@ export default function WorkspaceClient({ workspace, tools }: WorkspaceClientPro
         <>
           <section className="glass-card p-4" aria-labelledby="capability-panels-heading">
             <div className="mb-3">
-        <h2 id="capability-panels-heading" className="text-sm font-semibold">
+              <h2 id="capability-panels-heading" className="text-sm font-semibold">
                 Capability panels
               </h2>
               <p className="mt-1 text-xs text-muted-foreground">
-                Switch panels without loading executor code until you run the selected capability.
+                Choose a tool to open its inputs and results.
               </p>
             </div>
 
             {primaryTools.length > 0 && (
               <div className="mb-4">
-                <p className="mb-2 text-xs font-semibold uppercase tracking-wider text-muted-foreground">
+                <p className="mb-2 text-xs font-semibold text-muted-foreground">
                   Workflow
                 </p>
                 <div className="flex flex-wrap gap-2" role="tablist" aria-label={`${workspace.name} workflow panels`}>
@@ -219,7 +219,7 @@ export default function WorkspaceClient({ workspace, tools }: WorkspaceClientPro
                   <HashWorkbenchPanel />
                 </div>
               )}
-              <div className="mb-4">
+              <div key={activeTool.id} className="workspace-panel-intro mb-4">
                 <h2 id="active-panel-heading" className="text-xl font-semibold">
                   {activeTool.name}
                 </h2>

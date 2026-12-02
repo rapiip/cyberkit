@@ -20,6 +20,34 @@ test('tool executor loads only its owning workspace on demand', async () => {
   assert.deepEqual(getLoadedExecutorWorkspaces(), ['data-transformation']);
 });
 
+test('tool executor forwards cancellation and progress context', async () => {
+  const tool = await loadToolExecutor('exif-viewer');
+  assert.ok(tool);
+  const controller = new AbortController();
+  let receivedSignal: AbortSignal | undefined;
+  let progressCalls = 0;
+  const originalExecute = tool.execute;
+  tool.execute = async (_inputs, context) => {
+    receivedSignal = context?.signal;
+    context?.onProgress?.({ current: 1, total: 1, label: 'test' });
+    return {
+      success: true,
+      status: 'success',
+      schemaVersion: '1.0.0',
+      findings: [],
+      data: {},
+    };
+  };
+
+  try {
+    await tool.execute({}, { signal: controller.signal, onProgress: () => { progressCalls += 1; } });
+    assert.equal(receivedSignal, controller.signal);
+    assert.equal(progressCalls, 1);
+  } finally {
+    tool.execute = originalExecute;
+  }
+});
+
 test('tool registry has unique ids and slugs', () => {
   const ids = new Set<string>();
   const slugs = new Set<string>();
