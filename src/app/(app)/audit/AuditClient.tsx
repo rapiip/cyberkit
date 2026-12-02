@@ -2,7 +2,7 @@
 
 import { useState } from 'react';
 import { motion } from 'framer-motion';
-import { Shield, Play, Check, X, AlertTriangle, Globe, FileDown } from 'lucide-react';
+import { Shield, Play, Check, X, AlertTriangle, Globe, FileDown, Info, OctagonAlert, CircleAlert, Circle, ArrowDown } from 'lucide-react';
 import { useReportsStore } from '@/lib/store';
 import { exportAuditToPDF } from '@/lib/utils/export';
 import StatusBadge from '@/components/ui/StatusBadge';
@@ -35,6 +35,24 @@ interface AuditFinding {
   remediation: string;
   source: string;
   references: string[];
+}
+
+const severityDisplay = {
+  critical: { rank: 0, tone: 'fail', icon: OctagonAlert },
+  high: { rank: 1, tone: 'fail', icon: AlertTriangle },
+  medium: { rank: 2, tone: 'warn', icon: CircleAlert },
+  low: { rank: 3, tone: 'info', icon: ArrowDown },
+  info: { rank: 4, tone: 'unknown', icon: Info },
+} as const;
+
+function FindingHeading({ finding }: { finding: AuditFinding }) {
+  const { tone, icon: Icon } = severityDisplay[finding.severity];
+  return (
+    <div className="grid grid-cols-[auto_minmax(0,1fr)] items-start gap-2">
+      <StatusBadge status={tone} label={finding.severity} icon={<Icon size={13} aria-hidden="true" />} className="gap-1 capitalize" />
+      <h3 className="break-words text-sm font-semibold leading-5 text-foreground">{finding.title}</h3>
+    </div>
+  );
 }
 
 interface AuditComparison {
@@ -266,7 +284,7 @@ export default function AuditPage() {
     const initialChecks: AuditCheck[] = expectedChecks.map((name) => ({
       name,
       status: 'pending',
-      message: 'Queueing analysis...',
+      message: '',
     }));
     setChecks(initialChecks);
 
@@ -332,7 +350,7 @@ export default function AuditPage() {
 
       setScore(resData.score ?? 0);
       setGrade(resData.grade || 'F');
-      setFindings(resData.findings || []);
+      setFindings([...(resData.findings || [])].sort((a, b) => severityDisplay[a.severity].rank - severityDisplay[b.severity].rank));
       setComparison(resData.comparison ?? null);
       setScoring(resData.scoring ?? null);
       setRedirectChain(resData.redirectChain || []);
@@ -495,16 +513,17 @@ ${resData.snapshotDiff ? `## Snapshot Diff
     switch (status) {
       case 'pass':
         return <Check size={16} className="text-status-pass" />;
+      case 'error':
       case 'fail':
         return <X size={16} className="text-status-fail" />;
       case 'warn':
         return <AlertTriangle size={16} className="text-status-warn" />;
       case 'running':
         return (
-          <div className="w-4 h-4 border-2 border-cyber-cyan border-t-transparent rounded-full animate-spin" />
+          <div className="w-4 h-4 border-2 border-cyber-cyan border-t-transparent rounded-full motion-safe:animate-spin" />
         );
       default:
-        return <div className="w-3.5 h-3.5 rounded-full bg-muted" />;
+        return <Circle size={16} className="text-muted-foreground" />;
     }
   };
 
@@ -563,7 +582,7 @@ ${resData.snapshotDiff ? `## Snapshot Diff
           >
             {running ? (
               <>
-                <span className="w-4 h-4 border-2 border-current border-t-transparent rounded-full animate-spin" />
+                <span className="w-4 h-4 border-2 border-current border-t-transparent rounded-full motion-safe:animate-spin" />
                 Auditing...
               </>
             ) : (
@@ -705,10 +724,7 @@ ${resData.snapshotDiff ? `## Snapshot Diff
             <div className="grid gap-3 lg:grid-cols-3">
               {topFindings.map((finding) => (
                 <div key={finding.id} className="rounded-xl border border-border bg-black/10 p-4">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <span className="text-sm font-semibold text-foreground">{finding.title}</span>
-                    <StatusBadge status={finding.severity === 'critical' || finding.severity === 'high' ? 'fail' : finding.severity === 'medium' ? 'warn' : 'info'} label={finding.severity} />
-                  </div>
+                  <FindingHeading finding={finding} />
                   <p className="mt-2 text-sm leading-6 text-muted-foreground">{finding.evidence}</p>
                   <p className="mt-2 text-sm text-foreground">Next step: {finding.remediation}</p>
                 </div>
@@ -1075,31 +1091,32 @@ ${resData.snapshotDiff ? `## Snapshot Diff
             </span>
           </div>
 
-          {checks.map((check, i) => (
-            <motion.div
-              key={i}
-              initial={{ opacity: 0, x: -10 }}
-              animate={{ opacity: 1, x: 0 }}
-              transition={{ delay: i * 0.05 }}
-              className={`flex items-start gap-4 px-6 py-4 hover:bg-surface-hover/30 transition-colors ${
-                check.status === 'pending' || check.status === 'running' ? 'animate-pulse' : ''
-              }`}
-            >
+          {running && (
+            <div role="status" className="flex items-center gap-3 bg-surface px-4 py-3 text-sm font-medium text-cyber-cyan sm:px-6">
+              {statusIcon('running')} Waiting for audit results
+            </div>
+          )}
+          {checks.map((check) => (
+            <div key={check.name} className="flex items-start gap-3 px-4 py-3 sm:px-6">
               <div className="mt-1 flex-shrink-0">{statusIcon(check.status)}</div>
               
               <div className="flex-1 min-w-0">
                 <div className="flex items-center justify-between gap-2">
                   <span className="text-sm font-semibold text-foreground">{check.name}</span>
-                  <StatusBadge status={check.status === 'running' ? 'info' : check.status === 'pending' || check.status === 'error' ? (check.status === 'error' ? 'fail' : 'unknown') : check.status} />
+                  <StatusBadge
+                    status={check.status === 'running' ? 'info' : check.status === 'error' ? 'fail' : check.status}
+                    label={check.status === 'pending' ? 'Queued' : check.status}
+                    className="capitalize"
+                  />
                 </div>
-                <p className="text-sm text-muted-foreground mt-0.5">{check.message}</p>
+                {check.message && <p className="text-sm text-muted-foreground mt-0.5">{check.message}</p>}
                 {check.details && (
                   <p className="text-xs font-mono text-muted-foreground mt-1 pl-2 border-l border-border">
                     {check.details}
                   </p>
                 )}
               </div>
-            </motion.div>
+            </div>
           ))}
         </div>
       )}
@@ -1113,15 +1130,14 @@ ${resData.snapshotDiff ? `## Snapshot Diff
             </p>
           </div>
           {findings.map((finding) => (
-            <div key={finding.id} className="px-6 py-4 space-y-2">
-              <div className="flex flex-wrap items-center gap-2">
-                <span className="text-sm font-semibold text-foreground">{finding.title}</span>
-                <StatusBadge status={finding.severity === 'critical' || finding.severity === 'high' ? 'fail' : finding.severity === 'medium' ? 'warn' : finding.severity === 'low' ? 'pass' : 'info'} label={finding.severity} />
-                <StatusBadge status="info" label={finding.confidence} />
+            <div key={finding.id} className="space-y-2 break-words px-4 py-4 sm:px-6">
+              <FindingHeading finding={finding} />
+              <div className="flex flex-wrap gap-x-4 gap-y-1 text-xs leading-5 text-muted-foreground">
+                <span>Confidence: {finding.confidence}</span>
+                <span className="min-w-0">Source: {finding.source}</span>
               </div>
               <p className="text-sm text-muted-foreground">{finding.evidence}</p>
               <p className="text-sm text-foreground">Remediation: {finding.remediation}</p>
-              <p className="text-xs font-mono text-muted-foreground">Source: {finding.source}</p>
               <p className="text-xs text-muted-foreground break-all">
                 References: {finding.references.join(', ') || 'N/A'}
               </p>

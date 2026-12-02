@@ -177,6 +177,26 @@ export default function Dashboard() {
         </div>
       </header>
 
+      {entries.length > 0 && (
+        <section aria-labelledby="recent-activity">
+          <div className="mb-4 flex items-center justify-between">
+            <h2 id="recent-activity" className="text-xl font-semibold">Recent activity</h2>
+            <Link href="/history" className="text-xs text-muted-foreground hover:text-cyber-cyan">View history</Link>
+          </div>
+          <div className="glass-card divide-y divide-border">
+            {entries.slice(0, 4).map((entry) => (
+              <div key={entry.id} className="flex items-center gap-3 px-4 py-3">
+                <Globe2 size={15} className="shrink-0 text-muted-foreground" />
+                <span className="min-w-0 flex-1 truncate text-sm font-medium">{entry.toolName}</span>
+                <span className="text-xs text-muted-foreground">
+                  {formatDate(entry.createdAt)}
+                </span>
+              </div>
+            ))}
+          </div>
+        </section>
+      )}
+
       <section aria-labelledby="goal-entry-points">
         <div className="mb-4 flex flex-wrap items-end justify-between gap-2">
           <div>
@@ -217,44 +237,28 @@ export default function Dashboard() {
           <h2 id="priority-workspaces" className="text-xl font-semibold">Browse by workspace</h2>
           <p className="mt-1 text-sm text-muted-foreground">Open a frequently used workspace directly.</p>
         </div>
-        <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+        <ul className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,18rem),1fr))] gap-x-6 border-t border-border">
           {priorityWorkspaces.map((workspace) => (
-            <Link
-              key={workspace.id}
-              href={workspace.canonicalPath}
-              className="glass-card interactive-card group flex items-center gap-3 p-4 transition-all hover:border-cyber-cyan/20"
-            >
-              <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-cyber-cyan/12 bg-cyber-cyan/8 text-cyber-cyan">
-                <WorkspaceIcon name={workspace.icon} size={18} />
-              </span>
-              <span className="min-w-0">
-                <span className="block truncate text-sm font-medium group-hover:text-cyber-cyan">{workspace.name}</span>
-                <span className="text-xs text-muted-foreground">{workspace.goal}</span>
-              </span>
-            </Link>
+            <li key={workspace.id} className="border-b border-border">
+              <Link
+                href={workspace.canonicalPath}
+                className="group flex h-full items-start gap-3 rounded-sm px-2 py-3 hover:bg-surface-hover focus-visible:bg-surface-hover"
+              >
+                <span className="mt-0.5 shrink-0 text-cyber-cyan" aria-hidden="true">
+                  <WorkspaceIcon name={workspace.icon} size={18} />
+                </span>
+                <span className="min-w-0 flex-1">
+                  <span className="line-clamp-2 text-sm font-semibold group-hover:text-cyber-cyan">{workspace.name}</span>
+                  <span className="mt-1 block text-xs leading-5 text-muted-foreground">{workspace.goal}</span>
+                </span>
+                <ArrowRight size={14} className="mt-1 shrink-0 text-muted-foreground" aria-hidden="true" />
+              </Link>
+            </li>
           ))}
-        </div>
+        </ul>
       </section>
 
-      {entries.length > 0 && (
-        <section aria-labelledby="recent-activity">
-          <div className="mb-4 flex items-center justify-between">
-            <h2 id="recent-activity" className="text-xl font-semibold">Recent activity</h2>
-            <Link href="/history" className="text-xs text-muted-foreground hover:text-cyber-cyan">View history</Link>
-          </div>
-          <div className="glass-card divide-y divide-border">
-            {entries.slice(0, 4).map((entry) => (
-              <div key={entry.id} className="flex items-center gap-3 px-4 py-3">
-                <Globe2 size={15} className="shrink-0 text-muted-foreground" />
-                <span className="min-w-0 flex-1 truncate text-sm font-medium">{entry.toolName}</span>
-                <span className="text-xs text-muted-foreground">
-                  {formatDate(entry.createdAt)}
-                </span>
-              </div>
-            ))}
-          </div>
-        </section>
-      )}
+
     </div>
   );
 }

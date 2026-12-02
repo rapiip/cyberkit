@@ -8,6 +8,7 @@ type StatePanelProps = {
   description: string;
   action?: ReactNode;
   tone?: Tone;
+  compact?: boolean;
 };
 
 const toneStyles: Record<Tone, { card: string; iconBox: string; role?: string }> = {
@@ -40,21 +41,25 @@ export default function StatePanel({
   description,
   action,
   tone = 'neutral',
+  compact = false,
 }: StatePanelProps) {
   const styles = toneStyles[tone];
   return (
     <div
-      className={`glass-card p-10 text-center ${styles.card}`}
+      className={`glass-card ${compact ? 'flex items-start gap-3 p-4' : 'p-10 text-center'} ${styles.card}`}
       role={styles.role}
     >
       <div
-        className={`mx-auto mb-4 flex h-12 w-12 items-center justify-center rounded-xl border ${styles.iconBox}`}
+        aria-hidden="true"
+        className={`flex shrink-0 items-center justify-center rounded-xl border ${compact ? 'h-9 w-9' : 'mx-auto mb-4 h-12 w-12'} ${styles.iconBox}`}
       >
         {icon}
       </div>
-      <h2 className="text-base font-semibold text-foreground">{title}</h2>
-      <p className="mx-auto mt-1 max-w-md text-sm text-muted-foreground">{description}</p>
-      {action && <div className="mt-4">{action}</div>}
+      <div className="min-w-0">
+        <h2 className="text-base font-semibold text-foreground">{title}</h2>
+        <p className={`mt-1 text-sm text-muted-foreground ${compact ? 'break-words' : 'mx-auto max-w-md'}`}>{description}</p>
+        {action && <div className={compact ? 'mt-2' : 'mt-4'}>{action}</div>}
+      </div>
     </div>
   );
 }

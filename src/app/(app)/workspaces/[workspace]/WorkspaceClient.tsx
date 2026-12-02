@@ -243,6 +243,7 @@ export default function WorkspaceClient({ workspace, tools }: WorkspaceClientPro
             </section>
           ) : (
             <StatePanel
+              compact
               icon={<Workflow size={24} />}
               title="Select a capability panel"
               description="Choose a workflow or utility panel above to begin."

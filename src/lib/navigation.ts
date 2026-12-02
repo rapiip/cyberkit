@@ -1,3 +1,6 @@
+import { securityLabs } from './labs';
+import { getWorkspaceById } from './tools/workspaces';
+
 export interface NavigationItem {
   href: string;
   label: string;
@@ -37,3 +40,35 @@ export const secondaryNavigation: NavigationItem[] = [
   { href: '/changelog', label: 'Changelog', icon: 'changelog' },
   { href: '/settings', label: 'Settings', icon: 'settings' },
 ];
+
+const shortWorkspaceNames: Record<string, string | undefined> = {
+  'website-security-audit': 'Website Audit',
+  'network-workbench': 'Network',
+  'data-transformation': 'Transformations',
+  'ctf-decoder-workbench': 'CTF Decoder',
+  'hash-crypto-workbench': 'Hash & Crypto',
+};
+
+export function pageContext(pathname: string) {
+  if (pathname === '/dashboard' || pathname === '/') return { section: 'Console', page: 'Dashboard' };
+  if (pathname === '/workspaces') return { section: 'Console', page: 'Workspaces' };
+  if (pathname.startsWith('/workspaces/')) {
+    const workspace = getWorkspaceById(pathname.split('/')[2]);
+    return {
+      section: 'Workspace',
+      page: workspace?.name ?? 'Workspace',
+      short: secondaryNavigation.find((item) => item.href === pathname)?.label ?? shortWorkspaceNames[workspace?.id ?? ''],
+    };
+  }
+  if (pathname.startsWith('/labs/')) return { section: 'Security Labs', page: securityLabs.find((lab) => lab.id === pathname.split('/')[2])?.name ?? 'Security Labs' };
+  if (pathname === '/labs') return { section: 'Console', page: 'Security Labs' };
+  if (pathname === '/audit') return { section: 'Console', page: 'Website Audit' };
+  if (pathname === '/favorites') return { section: 'Library', page: 'Favorites' };
+  if (pathname === '/reports') return { section: 'Library', page: 'Reports' };
+  if (pathname === '/history') return { section: 'Library', page: 'History' };
+  if (pathname === '/docs') return { section: 'Reference', page: 'HTTP API' };
+  if (pathname === '/changelog') return { section: 'Reference', page: 'Changelog' };
+  if (pathname === '/settings') return { section: 'System', page: 'Settings' };
+  if (pathname === '/about') return { section: 'System', page: 'About CyberKit' };
+  return { section: 'CyberKit', page: 'Security console' };
+}

@@ -1,8 +1,11 @@
+import type { ReactNode } from 'react';
+
 type Status = 'pass' | 'warn' | 'fail' | 'info' | 'unknown';
 
 type StatusBadgeProps = {
   status: Status | string;
   label?: string;
+  icon?: ReactNode;
   className?: string;
 };
 
@@ -22,12 +25,13 @@ const defaultLabels: Record<Status, string> = {
   unknown: 'Unknown',
 };
 
-export default function StatusBadge({ status, label, className = '' }: StatusBadgeProps) {
+export default function StatusBadge({ status, label, icon, className = '' }: StatusBadgeProps) {
   const normalized = (Object.keys(statusStyles).includes(status) ? status : 'unknown') as Status;
   const style = statusStyles[normalized];
   const text = label ?? defaultLabels[normalized];
   return (
     <span className={`badge border ${style} ${className}`}>
+      {icon}
       {text}
     </span>
   );

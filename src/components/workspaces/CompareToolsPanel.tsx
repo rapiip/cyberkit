@@ -222,13 +222,14 @@ function ComparePanel({ side, tools, state, onChange, onRun, onPipe }: ComparePa
 
         <div aria-live="polite">
           {state.error ? (
-            <StatePanel icon={<ArrowLeftRight size={20} />} title={`${label} failed`} description={state.error} tone="error" />
+            <StatePanel compact icon={<ArrowLeftRight size={20} />} title={`${label} failed`} description={state.error} tone="error" />
           ) : state.hasRun ? (
             <pre className="max-h-[180px] min-h-[100px] overflow-auto rounded-lg border border-border bg-surface p-4 font-mono text-xs text-status-pass">
               {state.output || 'No output.'}
             </pre>
           ) : (
             <StatePanel
+              compact
               icon={<ArrowLeftRight size={20} />}
               title="No output yet"
               description={`Run ${label} to compute a result.`}

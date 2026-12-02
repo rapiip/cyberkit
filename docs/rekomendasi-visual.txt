@@ -1,0 +1,26 @@
+Rekomendasi visual CyberKit
+2 Desember 2026
+
+Prioritas tinggi
+
+1. Buat hasil audit mudah dipindai.
+   Pada setiap temuan, sejajarkan tingkat keparahan dengan judul. Letakkan tingkat keyakinan dan sumber di baris metadata yang lebih tenang. Gunakan ikon dan teks agar makna tetap jelas saat warna sulit dibedakan.
+   Cek hasilnya dengan membuka laporan yang berisi beberapa tingkat keparahan dan mencari temuan terpenting pada layar ponsel.
+
+2. Beri ruang untuk nama workspace.
+   Bagian “Browse by workspace” memotong nama menjadi satu baris dan memakai empat kolom meski sidebar sedang terbuka. Izinkan judul membungkus hingga dua baris. Tentukan jumlah kolom dari lebar area konten agar nama seperti “Domain & IP Intelligence” terbaca.
+   Cek pada lebar 1024 px dengan sidebar terbuka dan pada ponsel 390 px.
+
+Prioritas berikutnya
+
+3. Bedakan memulai investigasi dan melanjutkan pekerjaan.
+   Dashboard menampilkan pilihan tugas dan katalog sebagai dua kisi kartu. Pertahankan kartu pada “Start an investigation”, tampilkan katalog sebagai daftar ringkas, dan naikkan “Recent activity” untuk pengguna yang sudah punya riwayat. Pengguna baru tetap langsung melihat pilihan tugas.
+
+4. Perjelas lokasi pengguna di ponsel.
+   Bilah atas saat ini menampilkan CyberKit, menu, dan pencarian. Saat masuk ke halaman internal, tampilkan nama halaman aktif di sebelah tombol menu. Pakai nama singkat untuk workspace panjang dan pertahankan area sentuh pencarian.
+
+5. Pakai gerak untuk menjelaskan progres.
+   Pada daftar pemeriksaan audit, beri gerak hanya pada baris yang sedang berjalan. Biarkan pemeriksaan yang masih mengantre tampil tenang. Saat selesai, ganti indikator dengan ikon dan teks hasil. Uji juga dengan preferensi pengurangan gerak aktif.
+
+6. Sesuaikan ukuran pesan dengan konteks.
+   StatePanel memakai padding besar dan konten rata tengah untuk beberapa keadaan. Pertahankan ruang lega untuk halaman kosong seperti riwayat pertama. Untuk pesan di dalam panel kerja, gunakan versi ringkas rata kiri dengan tindakan di dekat pesan agar input dan hasil tetap berdekatan.

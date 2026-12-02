@@ -188,6 +188,7 @@ MD5 (legacy): ${fileResult.md5}`}
             </div>
           ) : (
             <StatePanel
+              compact
               icon={<ShieldAlert size={18} />}
               title="No file hash yet"
               description="Choose a file to compute hashes with progress-friendly chunked reads."

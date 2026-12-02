@@ -319,6 +319,7 @@ export default function TransformationPipeline({ workspaceId }: TransformationPi
           <div className="space-y-3">
             {steps.length === 0 ? (
               <StatePanel
+                compact
                 icon={<WandSparkles size={18} />}
                 title="No pipeline steps"
                 description="Add one or more operations to compose a workflow."

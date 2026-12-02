@@ -164,6 +164,7 @@ export default function ReportsPage() {
         />
       ) : filteredReports.length === 0 ? (
         <StatePanel
+          compact
           icon={<Search size={24} />}
           title="No matching reports"
           description="Adjust your search or date filter to show saved reports."

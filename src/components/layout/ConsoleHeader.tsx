@@ -4,22 +4,7 @@ import { ChevronRight } from 'lucide-react';
 import { usePathname } from 'next/navigation';
 import { CommandPaletteTrigger } from '@/components/layout/CommandPalette';
 
-function pageContext(pathname: string) {
-  if (pathname === '/dashboard' || pathname === '/') return { section: 'Console', page: 'Dashboard' };
-  if (pathname === '/workspaces') return { section: 'Console', page: 'Workspaces' };
-  if (pathname.startsWith('/workspaces/')) return { section: 'Workspace', page: 'Analysis console' };
-  if (pathname.startsWith('/labs/')) return { section: 'Security Labs', page: 'Practice environment' };
-  if (pathname === '/labs') return { section: 'Console', page: 'Security Labs' };
-  if (pathname === '/audit') return { section: 'Console', page: 'Website Audit' };
-  if (pathname === '/favorites') return { section: 'Library', page: 'Favorites' };
-  if (pathname === '/reports') return { section: 'Library', page: 'Reports' };
-  if (pathname === '/history') return { section: 'Library', page: 'History' };
-  if (pathname === '/docs') return { section: 'Reference', page: 'HTTP API' };
-  if (pathname === '/changelog') return { section: 'Reference', page: 'Changelog' };
-  if (pathname === '/settings') return { section: 'System', page: 'Settings' };
-  if (pathname === '/about') return { section: 'System', page: 'About CyberKit' };
-  return { section: 'CyberKit', page: 'Security console' };
-}
+import { pageContext } from '@/lib/navigation';
 
 export default function ConsoleHeader() {
   const pathname = usePathname();

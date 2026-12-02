@@ -8,6 +8,7 @@ import { useEffect, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'framer-motion';
 import { ChevronLeft, ChevronRight, Menu, X } from 'lucide-react';
 import {
+  pageContext,
   primaryNavigation,
   secondaryNavigation,
   type NavigationItem,
@@ -16,6 +17,7 @@ import { navigationIcons } from '@/components/icons';
 
 export default function Sidebar() {
   const pathname = usePathname();
+  const context = pageContext(pathname);
   const [collapsed, setCollapsed] = useState(false);
   const [mobileOpen, setMobileOpen] = useState(false);
   const openButtonRef = useRef<HTMLButtonElement>(null);
@@ -135,11 +137,14 @@ export default function Sidebar() {
   return (
     <>
       <div className="fixed inset-x-0 top-0 z-30 flex h-14 items-center justify-between border-b border-border bg-surface px-3 md:hidden">
-        <button ref={openButtonRef} type="button"
-          className="flex min-h-11 items-center gap-2 px-1 text-foreground"
+        <div className="flex min-w-0 flex-1 items-center gap-1">
+          <button ref={openButtonRef} type="button"
+          className="grid size-11 shrink-0 place-items-center rounded-md text-foreground"
           onClick={() => setMobileOpen(true)} aria-label="Open navigation menu" aria-expanded={mobileOpen}>
-          <Menu size={20} /><span className="text-lg font-semibold tracking-tight">CyberKit</span>
-        </button>
+          <Menu size={20} />
+          </button>
+          <span className="truncate pr-2 text-base font-semibold tracking-tight">{context.short ?? context.page}</span>
+        </div>
         <CommandPaletteTrigger />
       </div>
 
