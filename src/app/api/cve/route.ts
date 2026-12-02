@@ -7,6 +7,7 @@ import {
   fetchWithTimeout,
   jsonError,
   parseJsonBody,
+  readJsonResponse,
   rateLimitResponse,
   TIMEOUTS,
 } from '@/lib/server/scanner';
@@ -87,7 +88,7 @@ async function getKevCatalog() {
       TIMEOUTS.cveKevMs
     );
     if (!response.ok) throw new Error(`CISA KEV feed returned HTTP ${response.status}`);
-    return (await response.json()) as CisaKevResponse;
+    return await readJsonResponse<CisaKevResponse>(response, { limitBytes: 20 * 1024 * 1024 });
   });
 }
 
@@ -105,7 +106,7 @@ async function getNvd(url: URL) {
       TIMEOUTS.cveKevMs
     );
     if (!response.ok) throw new Error(`NVD API returned HTTP ${response.status}`);
-    return (await response.json()) as NvdResponse;
+    return await readJsonResponse<NvdResponse>(response, { limitBytes: 5 * 1024 * 1024 });
   });
 }
 
@@ -192,6 +193,9 @@ export async function POST(request: Request) {
       success: true,
       provider: 'NVD CVE API + CISA KEV Catalog',
       totalResults: nvd.totalResults,
+      results: vulnerabilities,
+      cisaKev: kev ? { title: kev.title, catalogVersion: kev.catalogVersion, dateReleased: kev.dateReleased, count: kev.count } : null,
+      providerStatus: { nvd: 'available', cisaKev: kev ? 'available' : 'unavailable' },
       startIndex,
       resultsPerPage,
       matchedResults: vulnerabilities.length,

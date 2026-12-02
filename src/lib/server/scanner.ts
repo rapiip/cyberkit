@@ -164,7 +164,7 @@ export function errorMessage(error: unknown, fallback = 'Internal Server Error')
 
 export function jsonError(error: unknown, fallback = 'Internal Server Error') {
   const status = error instanceof PublicTargetError ? error.status : 500;
-  const message = errorMessage(error, fallback);
+  const message = error instanceof PublicTargetError ? error.message : status >= 500 ? fallback : errorMessage(error, fallback);
   const errorCode = error instanceof PublicTargetError ? error.code : 'INTERNAL_ERROR';
   const retryable = error instanceof PublicTargetError ? error.retryable : status >= 500;
   const details = error instanceof PublicTargetError ? error.details : undefined;
@@ -376,6 +376,7 @@ export function normalizeHostname(input: string) {
 }
 
 export function normalizeTargetUrl(input: string, base?: URL) {
+  if (input.length > 8_192) throw new PublicTargetError('URL exceeds the maximum length of 8192 characters');
   const trimmed = input.trim();
   if (!trimmed) throw new PublicTargetError('URL is required');
 

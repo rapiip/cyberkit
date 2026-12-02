@@ -26,6 +26,18 @@ test('validateImportedCyberKitData accepts valid export shape', () => {
   assert.equal(data.reports.length, 1);
 });
 
+test('validateImportedCyberKitData caps and deduplicates favorites', () => {
+  const data = validateImportedCyberKitData({
+    history: [],
+    favorites: ['base64', 'base64', ...Array.from({ length: 150 }, (_, index) => `tool-${index}`), 'x'.repeat(101)],
+    reports: [],
+  });
+
+  assert.equal(data.favorites.length, 100);
+  assert.equal(data.favorites[0], 'base64');
+  assert.equal(data.favorites.includes('x'.repeat(101)), false);
+});
+
 test('validateImportedCyberKitData rejects malformed reports', () => {
   assert.throws(
     () =>

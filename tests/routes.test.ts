@@ -105,6 +105,98 @@ test('dns route returns structured records, helpers, and partial state', async (
   }
 });
 
+test('dns route reports authoritative empty answers as complete', async () => {
+  const originals = {
+    lookup: dns.promises.lookup,
+    resolve4: dns.promises.resolve4,
+    resolve6: dns.promises.resolve6,
+    resolveMx: dns.promises.resolveMx,
+    resolveTxt: dns.promises.resolveTxt,
+    resolveNs: dns.promises.resolveNs,
+    resolveCaa: dns.promises.resolveCaa,
+    resolveSoa: dns.promises.resolveSoa,
+    reverse: dns.promises.reverse,
+  };
+  const noData = () => Promise.reject(Object.assign(new Error('no record'), { code: 'ENODATA' }));
+  dns.promises.lookup = (async () => [{ address: '93.184.216.34', family: 4 }]) as unknown as typeof dns.promises.lookup;
+  dns.promises.resolve4 = (async () => [{ address: '93.184.216.34', ttl: 300 }]) as unknown as typeof dns.promises.resolve4;
+  dns.promises.resolve6 = noData as unknown as typeof dns.promises.resolve6;
+  dns.promises.resolveMx = noData as unknown as typeof dns.promises.resolveMx;
+  dns.promises.resolveTxt = noData as unknown as typeof dns.promises.resolveTxt;
+  dns.promises.resolveNs = (async () => ['ns1.example.com']) as unknown as typeof dns.promises.resolveNs;
+  dns.promises.resolveCaa = noData as unknown as typeof dns.promises.resolveCaa;
+  dns.promises.resolveSoa = (async () => ({
+    nsname: 'ns1.example.com', hostmaster: 'hostmaster.example.com', serial: 1,
+    refresh: 3600, retry: 600, expire: 86400, minttl: 300,
+  })) as unknown as typeof dns.promises.resolveSoa;
+  dns.promises.reverse = noData as unknown as typeof dns.promises.reverse;
+
+  try {
+    const response = await dnsPost(jsonRequest({ hostname: 'empty-records.example' }));
+    const data = await response.json();
+    assert.equal(response.status, 200);
+    assert.equal(data.partial, false);
+    assert.equal(data.records.AAAA.unavailable, false);
+    assert.deepEqual(data.records.AAAA.values, []);
+    assert.equal(data.records.MX.unavailable, false);
+    assert.deepEqual(data.records.MX.values, []);
+    assert.equal(data.helpers.spf.verified, true);
+    assert.equal(data.helpers.spf.present, false);
+  } finally {
+    dns.promises.lookup = originals.lookup;
+    dns.promises.resolve4 = originals.resolve4;
+    dns.promises.resolve6 = originals.resolve6;
+    dns.promises.resolveMx = originals.resolveMx;
+    dns.promises.resolveTxt = originals.resolveTxt;
+    dns.promises.resolveNs = originals.resolveNs;
+    dns.promises.resolveCaa = originals.resolveCaa;
+    dns.promises.resolveSoa = originals.resolveSoa;
+    dns.promises.reverse = originals.reverse;
+  }
+});
+
+test('dns route identifies null MX without treating it as an empty mail host', async () => {
+  const originalLookup = dns.promises.lookup;
+  const originalResolve4 = dns.promises.resolve4;
+  const originalResolve6 = dns.promises.resolve6;
+  const originalResolveMx = dns.promises.resolveMx;
+  const originalResolveTxt = dns.promises.resolveTxt;
+  const originalResolveNs = dns.promises.resolveNs;
+  const originalResolveCaa = dns.promises.resolveCaa;
+  const originalResolveSoa = dns.promises.resolveSoa;
+  const originalReverse = dns.promises.reverse;
+  dns.promises.lookup = (async () => [{ address: '93.184.216.34', family: 4 }]) as unknown as typeof dns.promises.lookup;
+  dns.promises.resolve4 = (async () => [{ address: '93.184.216.34', ttl: 300 }]) as unknown as typeof dns.promises.resolve4;
+  dns.promises.resolve6 = (async () => []) as unknown as typeof dns.promises.resolve6;
+  dns.promises.resolveMx = (async () => [{ exchange: '', priority: 0 }]) as unknown as typeof dns.promises.resolveMx;
+  dns.promises.resolveTxt = (async () => []) as unknown as typeof dns.promises.resolveTxt;
+  dns.promises.resolveNs = (async () => ['ns1.example.com']) as unknown as typeof dns.promises.resolveNs;
+  dns.promises.resolveCaa = (async () => []) as unknown as typeof dns.promises.resolveCaa;
+  dns.promises.resolveSoa = (async () => ({
+    nsname: 'ns1.example.com', hostmaster: 'hostmaster.example.com', serial: 1,
+    refresh: 3600, retry: 600, expire: 86400, minttl: 300,
+  })) as unknown as typeof dns.promises.resolveSoa;
+  dns.promises.reverse = (async () => []) as unknown as typeof dns.promises.reverse;
+
+  try {
+    const response = await dnsPost(jsonRequest({ hostname: 'null-mx.example' }));
+    const data = await response.json();
+    assert.equal(data.partial, false);
+    assert.equal(data.records.MX.nullMx, true);
+    assert.deepEqual(data.records.MX.values, [{ exchange: '', priority: 0 }]);
+  } finally {
+    dns.promises.lookup = originalLookup;
+    dns.promises.resolve4 = originalResolve4;
+    dns.promises.resolve6 = originalResolve6;
+    dns.promises.resolveMx = originalResolveMx;
+    dns.promises.resolveTxt = originalResolveTxt;
+    dns.promises.resolveNs = originalResolveNs;
+    dns.promises.resolveCaa = originalResolveCaa;
+    dns.promises.resolveSoa = originalResolveSoa;
+    dns.promises.reverse = originalReverse;
+  }
+});
+
 test('doh route returns local and public resolver comparisons', async () => {
   const originalLookup = dns.promises.lookup;
   const originalResolve4 = dns.promises.resolve4;
@@ -199,10 +291,10 @@ test('ip route returns approximate geolocation disclaimer and provider metadata'
   const previousShodanKey = process.env.SHODAN_API_KEY;
   const previousVtKey = process.env.VIRUSTOTAL_API_KEY;
   const previousUrlhausKey = process.env.URLHAUS_AUTH_KEY;
-  delete process.env.ABUSEIPDB_API_KEY;
-  delete process.env.SHODAN_API_KEY;
-  delete process.env.VIRUSTOTAL_API_KEY;
-  delete process.env.URLHAUS_AUTH_KEY;
+  process.env.ABUSEIPDB_API_KEY = 'abuse-secret-test-key';
+  process.env.SHODAN_API_KEY = 'shodan-secret-test-key';
+  process.env.VIRUSTOTAL_API_KEY = 'vt-secret-test-key';
+  process.env.URLHAUS_AUTH_KEY = 'urlhaus-secret-test-key';
 
   const outboundUrls: string[] = [];
   globalThis.fetch = (async (input: RequestInfo | URL) => {
@@ -241,7 +333,10 @@ test('ip route returns approximate geolocation disclaimer and provider metadata'
     assert.equal(data.organization, 'Google Public DNS');
     assert.equal(data.asn, 'AS15169');
     assert.match(data.precisionDisclaimer, /approximate/i);
-    assert.deepEqual(data.threatIntel.configuredProviders, []);
+    assert.deepEqual(data.threatIntel.configuredProviders, ['AbuseIPDB', 'Shodan', 'VirusTotal']);
+    const intelJson = JSON.stringify(data.threatIntel);
+    assert.doesNotMatch(intelJson, /secret-test-key/);
+    assert.match(String(data.threatIntel.providers.shodan.error), /Shodan lookup failed/);
 
     // The target under investigation must never travel in cleartext. The previous
     // provider refused HTTPS on its free tier.
@@ -404,6 +499,11 @@ test('pwned password route returns a parsed HIBP range without matching suffixes
     assert.equal(data.success, true);
     assert.equal(data.provider, 'Have I Been Pwned Pwned Passwords');
     assert.equal(data.hashPrefix, hashPrefix);
+    assert.equal(data.count, 43);
+    assert.deepEqual(data.matches, [
+      { suffix: hashSuffix, count: 42 },
+      { suffix: '00000000000000000000000000000000000', count: 1 },
+    ]);
     assert.deepEqual(data.range, [
       { suffix: hashSuffix, count: 42 },
       { suffix: '00000000000000000000000000000000000', count: 1 },

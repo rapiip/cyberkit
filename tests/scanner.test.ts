@@ -17,6 +17,7 @@ import {
   normalizeTargetUrl,
   parseJsonBody,
   PublicTargetError,
+  jsonError,
   readJsonResponse,
   readTextResponse,
   resetScannerState,
@@ -95,6 +96,25 @@ test('normalizeHostname rejects localhost and invalid characters', () => {
 test('normalizeTargetUrl normalizes HTTP targets and removes credentials/hash', () => {
   const url = normalizeTargetUrl('https://user:pass@example.com/path#frag');
   assert.equal(url.toString(), 'https://example.com/path');
+});
+
+test('normalizeTargetUrl rejects oversized input before URL parsing', () => {
+  assert.throws(() => normalizeTargetUrl(`https://example.com/${'a'.repeat(8192)}`), (error: unknown) =>
+    error instanceof PublicTargetError && error.message.includes('maximum length')
+  );
+});
+
+test('jsonError hides unknown exception messages but preserves public target errors', async () => {
+  const internal = await jsonError(new Error('Redis token leaked'));
+  const internalBody = await internal.json();
+  assert.equal(internal.status, 500);
+  assert.equal(internalBody.message, 'Internal Server Error');
+  assert.doesNotMatch(JSON.stringify(internalBody), /Redis token leaked/);
+
+  const publicResponse = await jsonError(new PublicTargetError('Invalid hostname', 400, 'INVALID_HOST'));
+  const publicBody = await publicResponse.json();
+  assert.equal(publicBody.message, 'Invalid hostname');
+  assert.equal(publicBody.errorCode, 'INVALID_HOST');
 });
 
 test('normalizeTargetUrl rejects non-http protocols', () => {

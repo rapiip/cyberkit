@@ -159,7 +159,7 @@ export async function POST(request: Request) {
     const stored = await redisCommand<string>(['GET', storageKey]);
     if (!stored) {
       return NextResponse.json(
-        { success: true, found: false, expired: false, envelope: null },
+        { success: true, syncId, found: false, expired: false, envelope: null, updatedAt: null },
         { headers: { 'Cache-Control': 'private, no-store' } }
       );
     }
@@ -172,8 +172,10 @@ export async function POST(request: Request) {
       return NextResponse.json(
         {
           success: true,
+          syncId,
           found: false,
           expired: true,
+          updatedAt: envelope.timestamp,
           envelope: null,
           expiresAt: syncEnvelopeExpiresAt(envelope, ttlSeconds),
           version: envelope.version,
@@ -184,8 +186,10 @@ export async function POST(request: Request) {
     return NextResponse.json(
       {
         success: true,
+        syncId,
         found: true,
         expired: false,
+        updatedAt: envelope.timestamp,
         envelope,
         expiresAt: syncEnvelopeExpiresAt(envelope, ttlSeconds),
         version: envelope.version,
@@ -304,7 +308,9 @@ export async function PUT(request: Request) {
     return NextResponse.json(
       {
         success: true,
+        syncId,
         created,
+        updatedAt: envelope.timestamp,
         ...(createdWriteToken ? { writeToken: createdWriteToken } : {}),
         syncedAt: envelope.timestamp,
         expiresAt: new Date(Date.parse(envelope.timestamp) + ttlSeconds * 1000).toISOString(),

@@ -144,7 +144,7 @@ export function validateImportedCyberKitData(value: unknown): CyberKitExportData
   return {
     version: 1,
     history: filterPrivateHistory(history).slice(0, 200),
-    favorites: Array.from(new Set(favorites)),
+    favorites: Array.from(new Set(favorites.filter((toolId) => toolId.length <= 100))).slice(0, 100),
     reports: filterPrivateReports(reports).slice(0, 100),
     exportedAt: typeof value.exportedAt === 'string' ? value.exportedAt : new Date().toISOString(),
   };
@@ -220,7 +220,12 @@ export const useFavoritesStore = create<FavoritesStore>((set, get) => ({
   isFavorite: (toolId) => get().favorites.includes(toolId),
   loadFromStorage: () => {
     if (typeof window === 'undefined') return;
-    set({ favorites: parseArrayFromStorage(STORAGE_KEYS.favorites, (value): value is string => typeof value === 'string', STORAGE_KEYS.favoritesLegacy) });
+    const storedFavorites = parseArrayFromStorage(
+      STORAGE_KEYS.favorites,
+      (value): value is string => typeof value === 'string',
+      STORAGE_KEYS.favoritesLegacy
+    );
+    set({ favorites: Array.from(new Set(storedFavorites.filter((toolId) => toolId.length <= 100))).slice(0, 100) });
   },
 }));
 

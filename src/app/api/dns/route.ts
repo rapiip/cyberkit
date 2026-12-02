@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server';
 import dns from 'dns';
+import net from 'net';
 import {
   assertPublicHostname,
   cachedJson,
@@ -25,6 +26,122 @@ interface RecordResult {
   unavailable: boolean;
   values: unknown[];
   error?: string;
+  /** RFC 7505 null MX: the domain explicitly accepts no mail. */
+  nullMx?: boolean;
+}
+
+/**
+ * Authoritative "no such record" answers. ENODATA means the name exists but the
+ * queried type does not; ENOTFOUND/NXDOMAIN means no name at all. Both are valid
+ * empty answers, not lookup failures, so they must not raise `partial`.
+ */
+const DNS_EMPTY_CODES = new Set(['ENODATA', 'ENOTFOUND', 'ENONAME', 'NXDOMAIN', 'NOTFOUND']);
+
+/** Transient resolver faults worth one retry before reporting a failure. */
+const DNS_TRANSIENT_CODES = new Set(['ETIMEOUT', 'ESERVFAIL', 'EREFUSED', 'EAI_AGAIN', 'ECONNREFUSED', 'ECONNRESET']);
+
+function dnsErrorCode(error: unknown): string {
+  const code = (error as { code?: unknown } | null | undefined)?.code;
+  return typeof code === 'string' ? code.toUpperCase() : '';
+}
+
+function delay(ms: number) {
+  return new Promise<void>((resolve) => {
+    const timer = setTimeout(resolve, ms);
+    timer.unref?.();
+  });
+}
+
+/**
+ * Public recursive resolvers used only as a fallback when the deployment's own
+ * resolver fails transiently. A broken or rate-limited system resolver should
+ * not make every TXT lookup look like a missing SPF record.
+ */
+const PUBLIC_DNS_SERVERS = ['1.1.1.1', '8.8.8.8', '9.9.9.9'];
+
+let fallbackResolver: dns.promises.Resolver | undefined;
+
+function getFallbackResolver() {
+  if (!fallbackResolver) {
+    fallbackResolver = new dns.promises.Resolver({ timeout: TIMEOUTS.dnsRdapMs, tries: 2 });
+    fallbackResolver.setServers(PUBLIC_DNS_SERVERS);
+  }
+  return fallbackResolver;
+}
+
+type QueryOutcome =
+  | { kind: 'ok'; values: unknown[]; provider: string }
+  | { kind: 'empty'; provider: string };
+
+async function queryRawRecord(hostname: string, type: SupportedRecord, useFallback = false): Promise<unknown> {
+  const resolver = useFallback ? getFallbackResolver() : dnsPromises;
+  switch (type) {
+    case 'A':
+      return await withDnsTimeout(resolver.resolve4(hostname, { ttl: true }));
+    case 'AAAA':
+      return await withDnsTimeout(resolver.resolve6(hostname, { ttl: true }));
+    case 'MX':
+      return await withDnsTimeout(resolver.resolveMx(hostname));
+    case 'TXT':
+      return await withDnsTimeout(resolver.resolveTxt(hostname));
+    case 'NS':
+      return await withDnsTimeout(resolver.resolveNs(hostname));
+    case 'CAA':
+      return await withDnsTimeout(resolver.resolveCaa(hostname));
+    case 'SOA':
+      return [await withDnsTimeout(resolver.resolveSoa(hostname))];
+    case 'PTR': {
+      if (useFallback) {
+        const fallback = getFallbackResolver();
+        if (net.isIP(hostname)) return await withDnsTimeout(fallback.reverse(hostname));
+        let address: string;
+        try {
+          address = (await withDnsTimeout(fallback.resolve4(hostname)))[0];
+        } catch (error) {
+          if (!DNS_EMPTY_CODES.has(dnsErrorCode(error))) throw error;
+          address = (await withDnsTimeout(fallback.resolve6(hostname)))[0];
+        }
+        if (!address) return [];
+        return await withDnsTimeout(fallback.reverse(address));
+      }
+      const lookup = await withDnsTimeout(dnsPromises.lookup(hostname));
+      return await withDnsTimeout(dnsPromises.reverse(lookup.address));
+    }
+  }
+  throw new Error('Unsupported record type');
+}
+
+/**
+ * Resolves one record type, retrying a transient fault once and reporting an
+ * authoritative empty answer as success with no values.
+ */
+async function queryRecord(hostname: string, type: SupportedRecord): Promise<QueryOutcome> {
+  let lastError = 'Lookup failed';
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    try {
+      const raw = await queryRawRecord(hostname, type, attempt > 0);
+      return {
+        kind: 'ok',
+        values: Array.isArray(raw) ? raw : [raw],
+        provider: attempt > 0 ? 'Public DNS fallback (Cloudflare, Google, Quad9)' : 'Node.js resolver',
+      };
+    } catch (error) {
+      const code = dnsErrorCode(error);
+      if (DNS_EMPTY_CODES.has(code)) {
+        return {
+          kind: 'empty',
+          provider: attempt > 0 ? 'Public DNS fallback (Cloudflare, Google, Quad9)' : 'Node.js resolver',
+        };
+      }
+      lastError = error instanceof Error ? error.message : 'Lookup failed';
+      if (attempt === 0 && DNS_TRANSIENT_CODES.has(code)) {
+        await delay(150);
+        continue;
+      }
+      throw error;
+    }
+  }
+  throw new Error(lastError);
 }
 
 function extractTtl(values: unknown): number | null {
@@ -39,7 +156,9 @@ function extractTtl(values: unknown): number | null {
 async function withDnsTimeout<T>(operation: Promise<T>) {
   let timer: ReturnType<typeof setTimeout> | undefined;
   const timeout = new Promise<never>((_, reject) => {
-    timer = setTimeout(() => reject(new Error('DNS query timed out')), TIMEOUTS.dnsRdapMs);
+    timer = setTimeout(() => {
+      reject(Object.assign(new Error('DNS query timed out'), { code: 'ETIMEOUT' }));
+    }, TIMEOUTS.dnsRdapMs);
   });
   try {
     return await Promise.race([operation, timeout]);
@@ -50,42 +169,11 @@ async function withDnsTimeout<T>(operation: Promise<T>) {
 
 async function resolveRecord(hostname: string, type: SupportedRecord): Promise<RecordResult> {
   const timestamp = new Date().toISOString();
+  let outcome: QueryOutcome;
   try {
-    const values = await cachedJson(`dns:${hostname}:${type}`, 60_000, async () => {
-      switch (type) {
-        case 'A':
-          return await withDnsTimeout(dnsPromises.resolve4(hostname, { ttl: true }));
-        case 'AAAA':
-          return await withDnsTimeout(dnsPromises.resolve6(hostname, { ttl: true }));
-        case 'MX':
-          return await withDnsTimeout(dnsPromises.resolveMx(hostname));
-        case 'TXT':
-          return await withDnsTimeout(dnsPromises.resolveTxt(hostname));
-        case 'NS':
-          return await withDnsTimeout(dnsPromises.resolveNs(hostname));
-        case 'CAA':
-          return await withDnsTimeout(dnsPromises.resolveCaa(hostname));
-        case 'SOA':
-          return [await withDnsTimeout(dnsPromises.resolveSoa(hostname))];
-        case 'PTR': {
-          const lookup = await withDnsTimeout(dnsPromises.lookup(hostname));
-          return await withDnsTimeout(dnsPromises.reverse(lookup.address));
-        }
-      }
-    });
-
-    const ttl = extractTtl(values);
-    return {
-      type,
-      provider: 'Node.js resolver',
-      timestamp,
-      confidence: values && Array.isArray(values) && values.length ? 'high' : 'low',
-      ttl,
-      unavailable: false,
-      values: Array.isArray(values)
-        ? values.map((value) => Array.isArray(value) ? value.join(' ') : value)
-        : [values],
-    };
+    // cachedJson stores only fulfilled results. Throw on resolver failures so a
+    // transient outage does not poison the one-minute cache for this record.
+    outcome = await cachedJson(`dns:v2:${hostname}:${type}`, 60_000, () => queryRecord(hostname, type));
   } catch (error) {
     return {
       type,
@@ -98,6 +186,27 @@ async function resolveRecord(hostname: string, type: SupportedRecord): Promise<R
       error: error instanceof Error ? error.message : 'Lookup failed',
     };
   }
+
+  const values = outcome.kind === 'empty' ? [] : outcome.values;
+  const ttl = extractTtl(values);
+  const nullMx =
+    type === 'MX' &&
+    values.length === 1 &&
+    typeof values[0] === 'object' &&
+    values[0] !== null &&
+    (values[0] as { exchange?: unknown; priority?: unknown }).exchange === '' &&
+    (values[0] as { exchange?: unknown; priority?: unknown }).priority === 0;
+
+  return {
+    type,
+    provider: outcome.provider,
+    timestamp,
+    confidence: values.length ? 'high' : 'low',
+    ttl,
+    unavailable: false,
+    values: values.map((value) => Array.isArray(value) ? value.join(' ') : value),
+    ...(nullMx ? { nullMx: true } : {}),
+  };
 }
 
 async function resolveEmailControls(hostname: string) {
@@ -128,12 +237,13 @@ async function resolveEmailControls(hostname: string) {
     .map((entry) => entry.selector);
 
   return {
-    spf: { value: spf, present: Boolean(spf) },
-    dmarc: { value: dmarcValue, present: Boolean(dmarcValue) },
+    spf: { value: spf, present: Boolean(spf), verified: !txt.unavailable },
+    dmarc: { value: dmarcValue, present: Boolean(dmarcValue), verified: !dmarc.unavailable },
     dkim: {
       selectorsChecked: Array.from(DKIM_SELECTORS),
       selectorsFound: activeDkimSelectors,
       present: activeDkimSelectors.length > 0,
+      verified: dkim.every((entry) => !entry.result.unavailable),
     },
   };
 }

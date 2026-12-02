@@ -39,7 +39,16 @@ function expandIpv6(input: string) {
   if (input.includes(':::')) {
     throw new Error('Invalid IPv6 address.');
   }
-  const compressionParts = input.split('::');
+  let normalizedInput = input;
+  if (input.includes('.')) {
+    const lastColon = input.lastIndexOf(':');
+    if (lastColon < 0) throw new Error('Invalid IPv6 address.');
+    const ipv4 = parseIpv4Address(input.slice(lastColon + 1));
+    const high = Number((ipv4 >> BigInt(16)) & BigInt(0xffff)).toString(16);
+    const low = Number(ipv4 & BigInt(0xffff)).toString(16);
+    normalizedInput = `${input.slice(0, lastColon + 1)}${high}:${low}`;
+  }
+  const compressionParts = normalizedInput.split('::');
   if (compressionParts.length > 2) {
     throw new Error('Invalid IPv6 address. "::" may appear at most once.');
   }
@@ -53,7 +62,7 @@ function expandIpv6(input: string) {
   if (compressionParts.length === 1 && total !== 8) {
     throw new Error('Invalid IPv6 address.');
   }
-  const zeroFill = input.includes('::') ? new Array(8 - total).fill('0') : [];
+  const zeroFill = normalizedInput.includes('::') ? new Array(8 - total).fill('0') : [];
   const parts = [...headParts, ...zeroFill, ...tailParts];
   if (parts.length !== 8) {
     throw new Error('Invalid IPv6 address.');
@@ -187,7 +196,9 @@ export function prefixFromMask(mask: string) {
 }
 
 export function analyzeCidr(input: string) {
-  const [addressPart, prefixPart] = input.trim().split('/');
+  const parts = input.trim().split('/');
+  if (parts.length !== 2) throw new Error('CIDR must use address/prefix notation.');
+  const [addressPart, prefixPart] = parts;
   if (!addressPart || prefixPart === undefined) {
     throw new Error('CIDR must use address/prefix notation.');
   }

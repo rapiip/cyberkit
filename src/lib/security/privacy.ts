@@ -7,8 +7,7 @@ export const PERSISTENCE_RESTRICTED_TOOL_IDS = new Set([
   'jwt-decoder',
   'github-secret',
   'exif-viewer',
-  'mime-checker',
-  'magic-bytes',
+  'file-signature',
   'string-extractor',
   'ioc-extractor',
 ]);

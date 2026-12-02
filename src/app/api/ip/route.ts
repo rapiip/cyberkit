@@ -61,9 +61,9 @@ async function getThreatIntel(ip: string, hostname: string) {
     providers.abuseIpDb = await optionalJson(
       `https://api.abuseipdb.com/api/v2/check?ipAddress=${encodeURIComponent(ip)}&maxAgeInDays=90`,
       { headers: { Accept: 'application/json', Key: abuseKey } }
-    ).catch((error: unknown) => {
-      logger.warn('AbuseIPDB lookup failed', { provider: 'abuseipdb', errorCategory: 'PROVIDER_ERROR' }, error);
-      return { error: error instanceof Error ? error.message : 'AbuseIPDB lookup failed' };
+    ).catch(() => {
+      logger.warn('AbuseIPDB lookup failed', { provider: 'abuseipdb', errorCategory: 'PROVIDER_ERROR' });
+      return { error: 'AbuseIPDB lookup failed' };
     });
   }
 
@@ -71,11 +71,11 @@ async function getThreatIntel(ip: string, hostname: string) {
   if (shodanKey) {
     configuredProviders.push('Shodan');
     providers.shodan = await optionalJson(
-      `https://api.shodan.io/shodan/host/${encodeURIComponent(ip)}?key=${encodeURIComponent(shodanKey)}`,
-      { headers: { Accept: 'application/json' } }
-    ).catch((error: unknown) => {
-      logger.warn('Shodan lookup failed', { provider: 'shodan', errorCategory: 'PROVIDER_ERROR' }, error);
-      return { error: error instanceof Error ? error.message : 'Shodan lookup failed' };
+      `https://api.shodan.io/shodan/host/${encodeURIComponent(ip)}`,
+      { headers: { Accept: 'application/json', 'X-Shodan-API-Key': shodanKey } }
+    ).catch(() => {
+      logger.warn('Shodan lookup failed', { provider: 'shodan', errorCategory: 'PROVIDER_ERROR' });
+      return { error: 'Shodan lookup failed' };
     });
   }
 
@@ -87,9 +87,9 @@ async function getThreatIntel(ip: string, hostname: string) {
     providers.virusTotal = await optionalJson(
       `https://www.virustotal.com/api/v3/${vtType}/${encodeURIComponent(vtId)}`,
       { headers: { Accept: 'application/json', ...envHeader('VIRUSTOTAL_API_KEY', 'x-apikey') } }
-    ).catch((error: unknown) => {
-      logger.warn('VirusTotal lookup failed', { provider: 'virustotal', errorCategory: 'PROVIDER_ERROR' }, error);
-      return { error: error instanceof Error ? error.message : 'VirusTotal lookup failed' };
+    ).catch(() => {
+      logger.warn('VirusTotal lookup failed', { provider: 'virustotal', errorCategory: 'PROVIDER_ERROR' });
+      return { error: 'VirusTotal lookup failed' };
     });
   }
 
@@ -107,9 +107,9 @@ async function getThreatIntel(ip: string, hostname: string) {
         },
         body: new URLSearchParams({ host: hostname }),
       }
-    ).catch((error: unknown) => {
-      logger.warn('URLhaus lookup failed', { provider: 'urlhaus', errorCategory: 'PROVIDER_ERROR' }, error);
-      return { error: error instanceof Error ? error.message : 'URLhaus lookup failed' };
+    ).catch(() => {
+      logger.warn('URLhaus lookup failed', { provider: 'urlhaus', errorCategory: 'PROVIDER_ERROR' });
+      return { error: 'URLhaus lookup failed' };
     });
   }
 

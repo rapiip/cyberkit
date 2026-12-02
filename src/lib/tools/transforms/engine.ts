@@ -179,9 +179,10 @@ function toBinary(input: Uint8Array) {
 }
 
 function caesarShift(input: string, shift: number) {
+  const normalizedShift = ((shift % 26) + 26) % 26;
   return input.replace(/[a-zA-Z]/g, (character) => {
     const base = character <= 'Z' ? 65 : 97;
-    return String.fromCharCode(((character.charCodeAt(0) - base + shift + 26) % 26) + base);
+    return String.fromCharCode(((character.charCodeAt(0) - base + normalizedShift) % 26) + base);
   });
 }
 
@@ -392,12 +393,19 @@ export function executeTransformOperationToBytes(
       );
     case 'unicode-decode':
       return textBytesOperation(inputBytes, (input) => {
-        const matches = input.match(/U\+([0-9A-Fa-f]+)/g);
-        if (!matches?.length) {
-          throw new Error('Invalid Unicode input. Use U+0041 style code points.');
+        const normalized = input.trim();
+        if (!normalized || !/^(?:U\+[0-9A-Fa-f]{1,6})(?:\s+U\+[0-9A-Fa-f]{1,6})*$/.test(normalized)) {
+          throw new Error('Invalid Unicode input. Use U+0041 style code points separated by spaces.');
         }
-        return matches
-          .map((codePoint) => String.fromCodePoint(parseInt(codePoint.replace('U+', ''), 16)))
+        return normalized
+          .split(/\s+/)
+          .map((codePoint) => {
+            const value = parseInt(codePoint.slice(2), 16);
+            if (value > 0x10ffff || (value >= 0xd800 && value <= 0xdfff)) {
+              throw new Error('Invalid Unicode input. Code points must be valid Unicode scalar values.');
+            }
+            return String.fromCodePoint(value);
+          })
           .join('');
       });
     case 'rot13':

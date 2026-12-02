@@ -991,69 +991,19 @@ const rawToolMetadata = [
     ]
   },
   {
-    "id": "md5-generator",
-    "slug": "md5-generator",
-    "name": "MD5 Generator",
+    "id": "hash-generator",
+    "slug": "hash-generator",
+    "name": "Text Hash Generator",
     "category": "hashing",
-    "description": "Generate MD5 hash from text input. MD5 produces a 128-bit hash value. Note: MD5 is considered cryptographically broken and should not be used for security purposes.",
-    "shortDescription": "Generate MD5 hash from text",
+    "description": "Generate MD5, SHA-1, SHA-256, or SHA-512 hashes from text input. Pick the algorithm once instead of switching between separate generator tools.",
+    "shortDescription": "Generate MD5, SHA-1, SHA-256, or SHA-512 text hashes",
     "tags": [
+      "hash",
       "md5",
-      "hash",
-      "checksum",
-      "digest"
-    ],
-    "difficulty": "beginner",
-    "executionType": "client",
-    "isFeatured": false,
-    "inputs": [
-      {
-        "id": "input",
-        "label": "Input Text",
-        "type": "textarea",
-        "placeholder": "Enter text to hash...",
-        "required": true
-      }
-    ]
-  },
-  {
-    "id": "sha1-generator",
-    "slug": "sha1-generator",
-    "name": "SHA-1 Generator",
-    "category": "hashing",
-    "description": "Generate SHA-1 hash from text input. SHA-1 produces a 160-bit hash value. Note: SHA-1 is considered weak for cryptographic purposes.",
-    "shortDescription": "Generate SHA-1 hash from text",
-    "tags": [
       "sha1",
-      "sha-1",
-      "hash",
-      "digest"
-    ],
-    "difficulty": "beginner",
-    "executionType": "client",
-    "isFeatured": false,
-    "inputs": [
-      {
-        "id": "input",
-        "label": "Input Text",
-        "type": "textarea",
-        "placeholder": "Enter text to hash...",
-        "required": true
-      }
-    ]
-  },
-  {
-    "id": "sha256-generator",
-    "slug": "sha256-generator",
-    "name": "SHA-256 Generator",
-    "category": "hashing",
-    "description": "Generate SHA-256 hash from text input. SHA-256 is part of the SHA-2 family and produces a 256-bit hash value. It is widely used in security applications and protocols.",
-    "shortDescription": "Generate SHA-256 hash from text",
-    "tags": [
       "sha256",
-      "sha-256",
-      "hash",
-      "sha2",
+      "sha512",
+      "checksum",
       "digest"
     ],
     "difficulty": "beginner",
@@ -1066,33 +1016,30 @@ const rawToolMetadata = [
         "type": "textarea",
         "placeholder": "Enter text to hash...",
         "required": true
-      }
-    ]
-  },
-  {
-    "id": "sha512-generator",
-    "slug": "sha512-generator",
-    "name": "SHA-512 Generator",
-    "category": "hashing",
-    "description": "Generate SHA-512 hash from text input. SHA-512 is part of the SHA-2 family and produces a 512-bit hash value, offering strong collision resistance.",
-    "shortDescription": "Generate SHA-512 hash from text",
-    "tags": [
-      "sha512",
-      "sha-512",
-      "hash",
-      "sha2",
-      "digest"
-    ],
-    "difficulty": "beginner",
-    "executionType": "client",
-    "isFeatured": false,
-    "inputs": [
+      },
       {
-        "id": "input",
-        "label": "Input Text",
-        "type": "textarea",
-        "placeholder": "Enter text to hash...",
-        "required": true
+        "id": "algorithm",
+        "label": "Algorithm",
+        "type": "select",
+        "defaultValue": "SHA-256",
+        "options": [
+          {
+            "label": "SHA-256 (recommended)",
+            "value": "SHA-256"
+          },
+          {
+            "label": "SHA-512",
+            "value": "SHA-512"
+          },
+          {
+            "label": "SHA-1 (legacy)",
+            "value": "SHA-1"
+          },
+          {
+            "label": "MD5 (legacy)",
+            "value": "MD5"
+          }
+        ]
       }
     ]
   },
@@ -1510,43 +1457,19 @@ const rawToolMetadata = [
     ]
   },
   {
-    "id": "mime-checker",
-    "slug": "mime-checker",
-    "name": "MIME Type Checker",
+    "id": "file-signature",
+    "slug": "file-signature",
+    "name": "File Type & Signature Checker",
     "category": "forensics",
-    "description": "Compare extension, declared MIME type, and magic-byte detection for a local file.",
-    "shortDescription": "Check extension, MIME, and magic-byte consistency",
+    "description": "Compare extension, declared MIME type, magic-byte detection, and integrity hashes for a local file.",
+    "shortDescription": "Check file type, magic bytes, and hashes",
     "tags": [
       "mime",
-      "type",
-      "file",
-      "forensics"
-    ],
-    "difficulty": "beginner",
-    "executionType": "client",
-    "isFeatured": false,
-    "persistHistory": false,
-    "inputs": [
-      {
-        "id": "file",
-        "label": "File",
-        "type": "file",
-        "required": true,
-        "helperText": "Processed locally in your browser. Maximum 15 MB."
-      }
-    ]
-  },
-  {
-    "id": "magic-bytes",
-    "slug": "magic-bytes",
-    "name": "Magic Bytes Viewer",
-    "category": "forensics",
-    "description": "Inspect local file headers together with detected type and integrity hashes.",
-    "shortDescription": "Inspect magic bytes and file signatures",
-    "tags": [
       "magic",
       "bytes",
       "hex",
+      "file",
+      "type",
       "forensics"
     ],
     "difficulty": "intermediate",
@@ -1925,12 +1848,11 @@ const cyberkitProvider: ToolProvider = {
 const providerOverrides: Partial<Record<string, ToolProvider[]>> = {
   'dns-lookup': [
     cyberkitProvider,
-    { id: 'system-dns', name: 'Deployment DNS resolver', kind: 'public-api', optional: false },
+    { id: 'system-dns', name: 'Deployment DNS resolver with public-DNS fallback', kind: 'public-api', optional: false },
   ],
   'dns-over-https': [
     cyberkitProvider,
     { id: 'google-doh', name: 'Google Public DNS', kind: 'public-api', optional: false },
-    { id: 'securitytrails', name: 'SecurityTrails', kind: 'optional-api', optional: true },
   ],
   'whois-lookup': [
     cyberkitProvider,
@@ -1974,8 +1896,7 @@ function privacyLevelFor(tool: BaseToolMetadata): PrivacyLevel {
     'github-secret',
     'file-hash',
     'exif-viewer',
-    'mime-checker',
-    'magic-bytes',
+    'file-signature',
     'string-extractor',
     'ioc-extractor',
   ].includes(tool.id)) {

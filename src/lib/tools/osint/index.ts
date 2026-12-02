@@ -10,9 +10,24 @@ export const emailFormatTool: ToolDefinition = {
   inputs: [{ id: 'email', label: 'Email Address', type: 'text', placeholder: 'user@example.com', required: true }],
   execute: async (inputs) => {
     const email = asString(inputs.email, 'Email address', 320).trim();
-    const regex = /^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$/;
-    const valid = regex.test(email);
-    const [local, domain] = email.split('@') || ['', ''];
+    const [local = '', domain = '', ...extraParts] = email.split('@');
+    const validLocal =
+      local.length > 0 &&
+      local.length <= 64 &&
+      !local.startsWith('.') &&
+      !local.endsWith('.') &&
+      !local.includes('..') &&
+      /^[a-zA-Z0-9_%+-]+(?:\.[a-zA-Z0-9_%+-]+)*$/.test(local);
+    const domainLabels = domain.split('.');
+    const validDomain =
+      domainLabels.length >= 2 &&
+      domainLabels.every((label) =>
+        label.length >= 1 &&
+        label.length <= 63 &&
+        /^[a-zA-Z0-9](?:[a-zA-Z0-9-]*[a-zA-Z0-9])?$/.test(label)
+      ) &&
+      /^[a-zA-Z]{2,63}$/.test(domainLabels.at(-1) ?? '');
+    const valid = extraParts.length === 0 && email.length <= 254 && validLocal && validDomain;
     const disposable = ['tempmail.com','throwaway.email','guerrillamail.com','mailinator.com','yopmail.com','10minutemail.com','trashmail.com'];
     const isDisposable = disposable.includes(domain?.toLowerCase());
     return {

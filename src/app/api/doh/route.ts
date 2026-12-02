@@ -36,6 +36,14 @@ interface GoogleDohResponse {
 const isDnsType = (value: unknown): value is DnsType =>
   typeof value === 'string' && DNS_TYPES.includes(value.toUpperCase() as DnsType);
 
+/** Authoritative "no such record" answers that are not lookup failures. */
+const DNS_EMPTY_CODES = new Set(['ENODATA', 'ENOTFOUND', 'ENONAME', 'NXDOMAIN', 'NOTFOUND']);
+
+function dnsErrorCode(error: unknown): string {
+  const code = (error as { code?: unknown } | null | undefined)?.code;
+  return typeof code === 'string' ? code.toUpperCase() : '';
+}
+
 async function queryGoogleDoh(hostname: string, type: DnsType) {
   return cachedJson(`doh:google:${hostname}:${type}`, 5 * 60_000, async () => {
     const url = new URL('https://dns.google/resolve');
@@ -104,14 +112,15 @@ async function queryLocal(hostname: string, type: DnsType) {
       values: Array.isArray(values) ? values.map((value) => Array.isArray(value) ? value.join(' ') : value) : [],
     };
   } catch (error) {
+    const empty = DNS_EMPTY_CODES.has(dnsErrorCode(error));
     return {
       provider: 'Node.js resolver',
       timestamp: new Date().toISOString(),
       type,
       confidence: 'low',
-      unavailable: true,
+      unavailable: !empty,
       values: [],
-      error: error instanceof Error ? error.message : 'Local resolver failed',
+      ...(empty ? {} : { error: error instanceof Error ? error.message : 'Local resolver failed' }),
     };
   }
 }

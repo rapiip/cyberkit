@@ -5,6 +5,8 @@ import { logger } from '@/lib/server/logger';
 export async function GET() {
   const providers = {
     redis: false,
+    cloudSync: false,
+    nvd: false,
     abuseIpDb: false,
     shodan: false,
     virusTotal: false,
@@ -14,11 +16,12 @@ export async function GET() {
   try {
     // Redis (Upstash) Health
     const redisUrl = process.env.UPSTASH_REDIS_REST_URL;
-    if (redisUrl) {
+    const redisToken = process.env.UPSTASH_REDIS_REST_TOKEN;
+    if (redisUrl && redisToken) {
       try {
         const response = await fetchWithTimeout(
           `${redisUrl.replace(/\/$/, '')}/get/cyberkit:health`,
-          { headers: { Authorization: `Bearer ${process.env.UPSTASH_REDIS_REST_TOKEN}` } },
+          { headers: { Authorization: `Bearer ${redisToken}` } },
           TIMEOUTS.httpMs
         );
         providers.redis = response.ok;
@@ -26,6 +29,13 @@ export async function GET() {
         logger.warn('Redis health check failed', { provider: 'redis', errorCategory: 'PROVIDER_ERROR' }, err);
       }
     }
+    // Cloud Sync needs both halves of the Upstash credentials and a reachable
+    // Redis; report it as its own capability instead of hiding it under redis.
+    providers.cloudSync = Boolean(redisUrl) && Boolean(redisToken) && providers.redis;
+
+    // NVD answers without a key; the key only raises the rate limit, so this
+    // reports the quota upgrade as configured rather than as a hard dependency.
+    providers.nvd = Boolean(process.env.NVD_API_KEY);
 
     // AbuseIPDB Health (Requires API Key)
     if (process.env.ABUSEIPDB_API_KEY) {

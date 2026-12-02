@@ -234,14 +234,14 @@ test('robots route reports a missing file without failing', async () => {
   }
 });
 
-test('robots route truncates oversized files', async () => {
+test('robots route caps oversized files without buffering unbounded content', async () => {
   const mocks = installHttpMocks(() => ({ body: 'User-agent: *\n' + 'x'.repeat(150_000) }));
 
   try {
     const response = await robotsPost(jsonRequest({ url: 'robots-huge.example.com' }));
     const data = await response.json();
     assert.equal(data.success, true);
-    assert.equal(String(data.content).length, 100_000);
+    assert.equal(data.content, 'robots.txt exceeds the 100000-byte response limit.');
   } finally {
     mocks.restore();
   }
@@ -720,6 +720,9 @@ test('cve route merges NVD results with the CISA KEV catalog', async () => {
     assert.equal(response.status, 200);
     assert.equal(data.success, true);
     assert.equal(data.totalResults, 1);
+    assert.equal(data.providerStatus.nvd, 'available');
+    assert.equal(data.providerStatus.cisaKev, 'available');
+    assert.equal(data.results.length, 1);
     assert.equal(data.vulnerabilities.length, 1);
 
     const [vulnerability] = data.vulnerabilities;
@@ -865,6 +868,8 @@ test('cve route degrades when the KEV catalog is unavailable', async () => {
     assert.equal(data.success, true);
     assert.ok(kevAttempts > 0, 'the KEV feed must have been attempted');
     assert.equal(data.kevCatalog, null);
+    assert.equal(data.providerStatus.cisaKev, 'unavailable');
+    assert.deepEqual(data.results, data.vulnerabilities);
     assert.equal(data.vulnerabilities[0].cisaKev, null);
   } finally {
     globalThis.fetch = originalFetch;

@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { allToolMetadata } from '../src/lib/tools/metadata';
+import { emailFormatTool } from '../src/lib/tools/osint';
 import { loadToolExecutor } from '../src/lib/tools/registry';
 import type { ToolResult } from '../src/lib/tools/types';
 
@@ -62,10 +63,7 @@ const clientFixtures: Record<string, () => Promise<Record<string, unknown>> | Re
   'caesar-cipher': () => ({ input: 'CyberKit', shift: 3, mode: 'encrypt' }),
   'jwt-decoder': () => ({ token: SAMPLE_JWT, clockSkew: 60 }),
   'morse-code': () => ({ input: 'SOS', mode: 'encode' }),
-  'md5-generator': () => ({ input: 'CyberKit' }),
-  'sha1-generator': () => ({ input: 'CyberKit' }),
-  'sha256-generator': () => ({ input: 'CyberKit' }),
-  'sha512-generator': () => ({ input: 'CyberKit' }),
+  'hash-generator': () => ({ input: 'CyberKit' }),
   'hmac-generator': () => ({ message: 'CyberKit', key: 'secret-key', algorithm: 'SHA-256' }),
   'uuid-generator': () => ({ count: 2, uppercase: false, noDashes: false }),
   'password-generator': () => ({
@@ -82,8 +80,7 @@ const clientFixtures: Record<string, () => Promise<Record<string, unknown>> | Re
   'file-hash': async () => ({ file: await fixtureFile(FIXTURE_TEXT, 'payload.txt', 'text/plain') }),
   'random-string': () => ({ length: 16, count: 3, charset: 'hex' }),
   'exif-viewer': async () => ({ file: await pngFile() }),
-  'mime-checker': async () => ({ file: await pngFile() }),
-  'magic-bytes': async () => ({ file: await pngFile() }),
+  'file-signature': async () => ({ file: await pngFile() }),
   'string-extractor': async () => ({ file: await fixtureFile(FIXTURE_TEXT, 'payload.txt', 'text/plain') }),
   'ioc-extractor': async () => ({
     input: await readFile(FIXTURE_IOC, 'utf8'),
@@ -262,18 +259,19 @@ const serverFixtures: Record<string, ServerFixture> = {
       timestamp: '2026-08-30T00:00:00.000Z',
       partial: false,
       records: {
-        A: { provider: 'Node.js resolver', confidence: 'high', ttl: 300, values: ['93.184.216.34'] },
+        A: { provider: 'Node.js resolver', confidence: 'high', ttl: 300, unavailable: false, values: ['93.184.216.34'] },
         MX: {
           provider: 'Node.js resolver',
           confidence: 'high',
           ttl: null,
+          unavailable: false,
           values: [{ exchange: 'mail.example.com', priority: 10 }],
         },
       },
       helpers: {
-        spf: { present: true, records: ['v=spf1 -all'] },
-        dmarc: { present: true, records: ['v=DMARC1; p=reject'] },
-        dkim: { selectorsFound: ['default'], records: [] },
+        spf: { present: true, verified: true, value: 'v=spf1 -all' },
+        dmarc: { present: true, verified: true, value: 'v=DMARC1; p=reject' },
+        dkim: { selectorsFound: ['default'], selectorsChecked: ['default'], present: true, verified: true },
       },
     },
   },
@@ -410,6 +408,14 @@ test('every registered tool has an execution fixture', () => {
   assert.deepEqual(unknown, [], `Fixtures for unknown tools: ${unknown.join(', ')}`);
 
   assert.equal(covered.size, allToolMetadata.length);
+});
+
+test('email checker rejects malformed local-part and domain labels', async () => {
+  for (const email of ['a..b@example.com', '.a@example.com', 'a@-example.com', 'a@example..com', 'a@example.com@evil.com']) {
+    const result = await emailFormatTool.execute({ email });
+    assert.equal(result.data.valid, false, email);
+  }
+  assert.equal((await emailFormatTool.execute({ email: 'analyst@example.com' })).data.valid, true);
 });
 
 test('every client-side tool executes successfully', async () => {

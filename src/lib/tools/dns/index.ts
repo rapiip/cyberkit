@@ -14,6 +14,8 @@ interface RecordEnvelope {
   unavailable: boolean;
   values: Array<string | MxRecordResult | Record<string, unknown>>;
   error?: string;
+  /** RFC 7505 null MX: the domain explicitly accepts no mail. */
+  nullMx?: boolean;
 }
 
 interface DnsLookupApiResponse extends Record<string, unknown> {
@@ -24,9 +26,9 @@ interface DnsLookupApiResponse extends Record<string, unknown> {
   partial?: boolean;
   records?: Record<string, RecordEnvelope>;
   helpers?: {
-    spf?: { value: string | null; present: boolean };
-    dmarc?: { value: string | null; present: boolean };
-    dkim?: { selectorsChecked: string[]; selectorsFound: string[]; present: boolean };
+    spf?: { value: string | null; present: boolean; verified?: boolean };
+    dmarc?: { value: string | null; present: boolean; verified?: boolean };
+    dkim?: { selectorsChecked: string[]; selectorsFound: string[]; present: boolean; verified?: boolean };
   };
 }
 
@@ -93,6 +95,12 @@ export const dnsLookupTool: ToolDefinition = {
 
           const val = record.values;
           if (type === 'MX') {
+            if (record.nullMx) {
+              rawLines.push('- Null MX (RFC 7505): domain explicitly accepts no email');
+              items.push({ label: 'MX Record', value: 'Null MX (no mail service)', status: 'info' });
+              rawLines.push('');
+              return;
+            }
             (val as MxRecordResult[]).forEach((r) => {
               rawLines.push(`- Exchange: ${r.exchange} | Priority: ${r.priority}`);
               items.push({ label: 'MX Record', value: `${r.exchange} (Priority: ${r.priority})`, status: 'info' });
@@ -109,13 +117,29 @@ export const dnsLookupTool: ToolDefinition = {
       });
 
       if (resData.helpers?.spf) {
-        items.push({ label: 'SPF', value: resData.helpers.spf.present ? resData.helpers.spf.value || 'present' : 'not found', status: resData.helpers.spf.present ? 'pass' : 'warn' });
+        const spf = resData.helpers.spf;
+        items.push({
+          label: 'SPF',
+          value: spf.present ? spf.value || 'present' : spf.verified === false ? 'unverified (lookup failed)' : 'not found',
+            status: spf.present ? 'pass' : 'warn',
+        });
       }
       if (resData.helpers?.dmarc) {
-        items.push({ label: 'DMARC', value: resData.helpers.dmarc.present ? resData.helpers.dmarc.value || 'present' : 'not found', status: resData.helpers.dmarc.present ? 'pass' : 'warn' });
+        const dmarc = resData.helpers.dmarc;
+        items.push({
+          label: 'DMARC',
+          value: dmarc.present ? dmarc.value || 'present' : dmarc.verified === false ? 'unverified (lookup failed)' : 'not found',
+          status: dmarc.present ? 'pass' : 'warn',
+        });
       }
       if (resData.helpers?.dkim) {
-        items.push({ label: 'DKIM', value: resData.helpers.dkim.present ? `selectors: ${resData.helpers.dkim.selectorsFound.join(', ')}` : 'not found in common selectors', status: resData.helpers.dkim.present ? 'pass' : 'warn' });
+        const dkim = resData.helpers.dkim;
+        const value = dkim.present
+          ? `selectors: ${dkim.selectorsFound.join(', ')}`
+          : dkim.verified === false
+            ? 'unverified (lookup failed)'
+            : 'not found in common selectors';
+        items.push({ label: 'DKIM', value, status: dkim.present ? 'pass' : 'warn' });
       }
 
       if (items.length === 0) {

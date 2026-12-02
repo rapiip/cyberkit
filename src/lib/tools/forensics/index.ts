@@ -55,54 +55,30 @@ export const exifViewerTool: ToolDefinition = {
 
 };
 
-export const mimeCheckerTool: ToolDefinition = {
-  id: 'mime-checker', slug: 'mime-checker', name: 'MIME Type Checker', category: 'forensics',
-  description: 'Compare extension, declared MIME type, and magic-byte detection for a local file.',
-  shortDescription: 'Check extension, MIME, and magic-byte consistency',
-  tags: ['mime', 'type', 'file', 'forensics'], difficulty: 'beginner', executionType: 'client', isFeatured: false,
+export const fileSignatureTool: ToolDefinition = {
+  id: 'file-signature', slug: 'file-signature', name: 'File Type & Signature Checker', category: 'forensics',
+  description: 'Compare extension, declared MIME type, magic-byte detection, and integrity hashes for a local file.',
+  shortDescription: 'Check file type, magic bytes, and hashes',
+  tags: ['mime', 'magic', 'bytes', 'hex', 'file', 'type', 'forensics'],
+  difficulty: 'intermediate', executionType: 'client', isFeatured: false,
   persistHistory: false,
   inputs: [{ id: 'file', label: 'File', type: 'file', required: true, helperText: 'Processed locally in your browser. Maximum 15 MB.' }],
   execute: async (inputs, context) => {
     const file = assertFile(inputs.file, 'File', LOCAL_ANALYSIS_MAX_FILE_BYTES);
-    context?.onProgress?.({ current: 1, total: 1, label: 'Analyzing file type' });
+    context?.onProgress?.({ current: 1, total: 1, label: 'Analyzing file type and signature' });
     const report = await triageFile(file, context?.signal);
+    const mismatch = report.mimeMismatch || report.extensionMismatch;
     return {
       success: true,
-      summary: report.mimeMismatch || report.extensionMismatch ? 'Type mismatch detected' : 'Declared type matches file content',
+      summary: mismatch
+        ? `Type mismatch detected; magic bytes ${report.magicBytes}`
+        : `Declared type matches file content; magic bytes ${report.magicBytes}`,
       data: { report },
-      rawOutput: `File: ${report.fileName}\nDeclared MIME: ${report.declaredMime}\nDetected MIME: ${report.detectedMime}\nExtension: ${report.extension || 'none'}\nDetected Extension: ${report.detectedExtension}\nMagic Bytes: ${report.magicBytes}`,
+      rawOutput: `File: ${report.fileName}\nDeclared MIME: ${report.declaredMime}\nDetected MIME: ${report.detectedMime}\nExtension: ${report.extension || 'none'}\nDetected Extension: ${report.detectedExtension}\nMagic Bytes: ${report.magicBytes}\nSHA-256: ${report.hashes.sha256}`,
       explanation: 'Detection compares the browser-declared MIME type, the filename extension, and magic-byte inspection via file-type. Mismatches often indicate renaming, malformed uploads, or masquerading content.',
       items: [
         ...triageSummaryItems(report),
         { label: 'Magic Bytes', value: report.magicBytes, status: 'info' as const },
-      ],
-    };
-  },
-};
-
-export const magicBytesTool: ToolDefinition = {
-  id: 'magic-bytes', slug: 'magic-bytes', name: 'Magic Bytes Viewer', category: 'forensics',
-  description: 'Inspect local file headers together with detected type and integrity hashes.',
-  shortDescription: 'Inspect magic bytes and file signatures', tags: ['magic', 'bytes', 'hex', 'forensics'],
-  difficulty: 'intermediate', executionType: 'client', isFeatured: false,
-  persistHistory: false,
-  inputs: [
-    { id: 'file', label: 'File', type: 'file', required: true, helperText: 'Processed locally in your browser. Maximum 15 MB.' },
-  ],
-  execute: async (inputs, context) => {
-    const file = assertFile(inputs.file, 'File', LOCAL_ANALYSIS_MAX_FILE_BYTES);
-    context?.onProgress?.({ current: 1, total: 1, label: 'Reading file signature' });
-    const report = await triageFile(file, context?.signal);
-    return {
-      success: true,
-      summary: `Magic bytes read for ${report.fileName}`,
-      data: { report },
-      rawOutput: `File: ${report.fileName}\nMagic Bytes: ${report.magicBytes}\nDetected MIME: ${report.detectedMime}\nDetected Extension: ${report.detectedExtension}\nSHA-256: ${report.hashes.sha256}`,
-      items: [
-        { label: 'Magic Bytes', value: report.magicBytes, status: 'info' as const },
-        { label: 'Detected MIME', value: report.detectedMime, status: report.detectedMime === 'unknown' ? 'warn' as const : 'pass' as const },
-        { label: 'Detected Extension', value: report.detectedExtension, status: 'info' as const },
-        { label: 'SHA-256', value: report.hashes.sha256, status: 'info' as const },
       ],
     };
   },
@@ -281,4 +257,4 @@ export const iocExtractorTool: ToolDefinition = {
   },
 };
 
-export const forensicsTools: ToolDefinition[] = [exifViewerTool, mimeCheckerTool, magicBytesTool, stringExtractorTool, iocExtractorTool];
+export const forensicsTools: ToolDefinition[] = [exifViewerTool, fileSignatureTool, stringExtractorTool, iocExtractorTool];

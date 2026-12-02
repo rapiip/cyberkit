@@ -1,5 +1,15 @@
 # Privacy-Critical Data Flow
 
+## DNS Lookups
+
+DNS and website-audit tools send the submitted hostname to the CyberKit server
+and query the deployment's configured resolver. If that resolver returns a
+transient failure, DNS record lookups retry against Cloudflare, Google, and
+Quad9 public recursive DNS; this fallback is visible in provider metadata.
+Authoritative empty answers do not trigger the fallback because they are valid
+DNS responses. The DNS-over-HTTPS comparison tool separately queries Google
+Public DNS by design. Avoid submitting sensitive internal hostnames.
+
 ## Pwned Password
 
 1. The browser hashes the password with SHA-1.

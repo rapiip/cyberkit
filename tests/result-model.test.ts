@@ -44,12 +44,12 @@ test('finding schema requires evidence, remediation, source, and references', ()
 test('structured JSON export carries a schema version and normalized result', () => {
   const result = normalizeToolResult({ success: true, data: { digest: 'abc' } });
   const exported = createToolResultExport(
-    { id: 'sha256-generator', slug: 'sha256-generator', name: 'SHA-256 Generator' },
+    { id: 'hash-generator', slug: 'hash-generator', name: 'Text Hash Generator' },
     result
   );
 
   assert.equal(exported.schemaVersion, RESULT_SCHEMA_VERSION);
-  assert.equal(exported.tool.slug, 'sha256-generator');
+  assert.equal(exported.tool.slug, 'hash-generator');
   assert.equal(isToolResult(exported.result), true);
   assert.doesNotThrow(() => JSON.stringify(exported));
 });

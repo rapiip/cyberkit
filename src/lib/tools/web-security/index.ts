@@ -175,9 +175,28 @@ export const cspGeneratorTool: ToolDefinition = {
       }
     }
     const directives: string[] = [];
+    let validationError: string | undefined;
     const addDirective = (name: string, value: string | unknown) => {
-      const v = (value as string || '').trim();
-      if (v) directives.push(`${name} ${v}`);
+      const v = typeof value === 'string' ? value.trim() : '';
+      if (!v) return;
+      if (/[;<>"\r\n]/.test(v)) {
+        validationError = `${name} contains a forbidden delimiter or markup character.`;
+        return;
+      }
+      const sources = v.split(/\s+/);
+      if (sources.some((source) => {
+        if (/^'(?:self|none|unsafe-inline|unsafe-eval|strict-dynamic|report-sample|wasm-unsafe-eval|unsafe-hashes)'$/.test(source)) return false;
+        if (/^'(?:nonce-[A-Za-z0-9+/_=-]+|sha(?:256|384|512)-[A-Za-z0-9+/=]+)'$/.test(source)) return false;
+        if (/^(?:https?|wss?):$|^(?:data|blob|filesystem):$|^\*$/.test(source)) return false;
+        if (/^(?:[a-zA-Z][a-zA-Z0-9+.-]*:)?\/\/[^\s;<>"']+$/.test(source)) return false;
+        if (/^(?:[a-zA-Z0-9*-]+\.)*[a-zA-Z0-9*-]+(?::\d+)?$/.test(source)) return false;
+        if (/^\[(?:[a-fA-F0-9:]+)\](?::\d+)?$/.test(source)) return false;
+        return true;
+      })) {
+        validationError = `${name} contains an invalid CSP source expression.`;
+        return;
+      }
+      directives.push(`${name} ${sources.join(' ')}`);
     };
     addDirective('default-src', inputs.defaultSrc);
     addDirective('script-src', inputs.scriptSrc);
@@ -187,6 +206,7 @@ export const cspGeneratorTool: ToolDefinition = {
     addDirective('connect-src', inputs.connectSrc);
     addDirective('frame-src', inputs.frameSrc);
     addDirective('object-src', inputs.objectSrc);
+    if (validationError) return { success: false, summary: validationError, data: {}, rawOutput: `Error: ${validationError}` };
     if (inputs.upgradeInsecure) directives.push('upgrade-insecure-requests');
     if (inputs.blockMixed) directives.push('block-all-mixed-content');
     const csp = directives.join('; ');

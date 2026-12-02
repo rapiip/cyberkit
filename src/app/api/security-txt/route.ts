@@ -6,6 +6,7 @@ import {
   jsonError,
   normalizeTargetUrl,
   parseJsonBody,
+  readTextResponse,
   rateLimitResponse,
   resolveAndBlockPrivateIp,
   TIMEOUTS,
@@ -50,7 +51,13 @@ export async function POST(request: Request) {
           TIMEOUTS.httpMs
         );
         if (response.status === 200) {
-          const text = await response.text();
+          let text: string;
+          try {
+            text = await readTextResponse(response, { limitBytes: 50_000 });
+          } catch (error) {
+            if (error instanceof Error && 'code' in error && error.code === 'RESPONSE_TOO_LARGE') continue;
+            throw error;
+          }
           if (text.toLowerCase().includes('contact:')) {
             foundContent = text;
             foundPath = path.toString();

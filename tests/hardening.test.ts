@@ -54,6 +54,8 @@ test('health route returns status ok even without providers', async () => {
     assert.equal(response.status, 200);
     assert.equal(data.status, 'ok');
     assert.equal(data.providers.redis, false);
+    assert.equal(data.providers.cloudSync, false);
+    assert.equal(data.providers.nvd, false);
   } finally {
     if (previousRedis) process.env.UPSTASH_REDIS_REST_URL = previousRedis;
   }

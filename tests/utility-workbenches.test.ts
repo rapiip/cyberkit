@@ -11,10 +11,28 @@ import {
   parseTransformInput,
   suggestTransformOperations,
 } from '../src/lib/tools/transforms/engine';
-import { randomStringTool } from '../src/lib/tools/hashing';
+import { hashGeneratorTool, randomStringTool } from '../src/lib/tools/hashing';
+import { regexTesterTool } from '../src/lib/tools/ctf';
+import { cspGeneratorTool } from '../src/lib/tools/web-security';
 import { allToolMetadata } from '../src/lib/tools/metadata';
 import { quickRunTransformTool } from '../src/lib/tools/transforms/quick-run';
 import { compareHashValues, hashFileWithProgress, hashText, md5, md5Bytes } from '../src/lib/security/hash';
+
+test('CSP generator rejects directive injection and malformed source expressions', async () => {
+  const defaults = { defaultSrc: "'self'", scriptSrc: "'self'", styleSrc: "'self'", imgSrc: "'self'", fontSrc: "'self'", connectSrc: "'self'", frameSrc: "'none'", objectSrc: "'none'" };
+  assert.equal((await cspGeneratorTool.execute(defaults)).success, true);
+  assert.equal((await cspGeneratorTool.execute({ ...defaults, scriptSrc: "'self'; img-src *" })).success, false);
+  assert.equal((await cspGeneratorTool.execute({ ...defaults, scriptSrc: "\" onload=alert(1)" })).success, false);
+});
+
+test('regex tester caps retained matches and reports overflow accurately', async () => {
+  const exactly = await regexTesterTool.execute({ pattern: 'a', flags: 'g', input: 'a'.repeat(300) });
+  assert.equal((exactly.data.matches as unknown[]).length, 300);
+  assert.match(exactly.summary ?? '', /^300 match/);
+  const overflow = await regexTesterTool.execute({ pattern: 'a', flags: 'g', input: 'a'.repeat(301) });
+  assert.equal((overflow.data.matches as unknown[]).length, 300);
+  assert.match(overflow.summary ?? '', /^300\+ \(capped\)/);
+});
 
 test('network helpers handle IPv4 edge prefixes and contiguous masks', () => {
   const slash31 = analyzeCidr('192.0.2.10/31');
@@ -44,6 +62,11 @@ test('network helpers support IPv6 CIDR and subnet notation', () => {
   assert.throws(() => analyzeCidr('1:2:3:4:5:6:7:8::/64'), /Invalid IPv6 address/);
   assert.throws(() => analyzeCidr('1:2:3:4:5:6:7:8:9::/64'), /Invalid IPv6 address/);
   assert.throws(() => analyzeCidr('1:2:3:4:5:6:7:8:9/128'), /Invalid IPv6 address/);
+
+  const mapped = analyzeCidr('::ffff:192.0.2.1/128');
+  assert.equal(mapped.version, 6);
+  assert.equal(mapped.hostCount, '1');
+  assert.throws(() => analyzeCidr('192.0.2.1/24/garbage'), /address\/prefix/i);
 });
 
 test('transform engine supports round trips and explicit failures', () => {
@@ -55,8 +78,28 @@ test('transform engine supports round trips and explicit failures', () => {
 
   assert.throws(() => executeTransformOperation('binary-decode', '101'), /8-bit/i);
   assert.throws(() => executeTransformOperation('unicode-decode', '0041'), /Unicode input/i);
+  assert.throws(() => executeTransformOperation('unicode-decode', 'junk U+0041 trailing junk'), /Unicode input/i);
+  assert.throws(() => executeTransformOperation('unicode-decode', 'U+D800'), /Unicode input/i);
+  assert.equal(executeTransformOperation('unicode-decode', ' U+0041  U+1F642 ').output, 'A🙂');
+  assert.equal(executeTransformOperation('caesar-encrypt', 'A', { shift: -100 }).output, 'E');
   assert.throws(() => executeTransformOperation('hex-decode', 'zz 48 65'), /Invalid hex input/i);
   assert.equal(executeTransformOperation('hex-decode', '0x48 65:6c6c6f').output, 'Hello');
+});
+
+test('merged hash generator supports every advertised algorithm', async () => {
+  const digestLengths: Record<string, number> = {
+    MD5: 32,
+    'SHA-1': 40,
+    'SHA-256': 64,
+    'SHA-512': 128,
+  };
+  for (const [algorithm, length] of Object.entries(digestLengths)) {
+    const result = await hashGeneratorTool.execute({ input: 'CyberKit', algorithm });
+    assert.equal(result.success, true, algorithm);
+    assert.equal(result.data.algorithm, algorithm);
+    assert.equal(String(result.data.hash).length, length);
+  }
+  assert.equal((await hashGeneratorTool.execute({ input: 'CyberKit', algorithm: 'nope' })).data.algorithm, 'SHA-256');
 });
 
 test('transform pipeline composes steps and suggestions are heuristic only', () => {

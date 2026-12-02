@@ -16,6 +16,25 @@ export interface ChangelogEntry {
 
 export const changelog: ChangelogEntry[] = [
   {
+    version: '0.3.2',
+    date: '2026-12-02',
+    summary: 'History filtering and stricter validation for network and utility inputs.',
+    changes: [
+      {
+        kind: 'added',
+        text: 'Scan History now searches tool names, inputs, and summaries, with status filtering and a clear-filter empty state.',
+      },
+      {
+        kind: 'fixed',
+        text: 'CIDR parsing rejects extra slash segments and accepts valid IPv4-mapped IPv6 addresses; Caesar shifts normalize negative offsets and Unicode decoding rejects malformed or invalid code points.',
+      },
+      {
+        kind: 'fixed',
+        text: 'CSP generation rejects directive injection and malformed source expressions, email format checks enforce local and domain label rules, regex match caps retain at most 300 entries, and imported favorites are bounded and deduplicated.',
+      },
+    ],
+  },
+  {
     version: '0.3.1',
     date: '2026-12-02',
     summary: 'Hardening pass across the scanner and API request handling.',

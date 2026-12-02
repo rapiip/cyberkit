@@ -19,6 +19,16 @@ import {
 } from '@/lib/server/scanner';
 
 const dnsPromises = dns.promises;
+const PUBLIC_DNS_SERVERS = ['1.1.1.1', '8.8.8.8', '9.9.9.9'];
+let fallbackDnsResolver: dns.promises.Resolver | undefined;
+
+function getFallbackDnsResolver() {
+  if (!fallbackDnsResolver) {
+    fallbackDnsResolver = new dns.promises.Resolver({ timeout: TIMEOUTS.dnsRdapMs, tries: 2 });
+    fallbackDnsResolver.setServers(PUBLIC_DNS_SERVERS);
+  }
+  return fallbackDnsResolver;
+}
 
 type CheckStatus = 'pass' | 'warn' | 'fail' | 'error';
 type Severity = Finding['severity'];
@@ -619,6 +629,7 @@ class DnsTimeoutError extends Error {
 
 /** Authoritative "no such record" answers, as opposed to a lookup that failed. */
 const DNS_EMPTY_CODES = new Set(['ENODATA', 'ENOTFOUND', 'ENONAME', 'NXDOMAIN', 'NOTFOUND']);
+const DNS_TRANSIENT_CODES = new Set(['ETIMEOUT', 'ESERVFAIL', 'EREFUSED', 'EAI_AGAIN', 'ECONNREFUSED', 'ECONNRESET']);
 
 function dnsErrorCode(error: unknown) {
   const code = (error as { code?: unknown } | null | undefined)?.code;
@@ -636,7 +647,7 @@ function dnsErrorCode(error: unknown) {
  * timer per lookup, and every strictly-empty posture was indistinguishable from a
  * resolver failure.
  */
-async function resolveDnsRecords<T>(label: string, operation: () => Promise<T[]>): Promise<DnsLookup<T>> {
+async function runDnsOperation<T>(label: string, operation: () => Promise<T[]>): Promise<T[]> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
     const timeout = new Promise<never>((_, reject) => {
@@ -644,16 +655,44 @@ async function resolveDnsRecords<T>(label: string, operation: () => Promise<T[]>
       timer.unref?.();
     });
     const result = await Promise.race([operation(), timeout]);
-    const values = Array.isArray(result) ? result : [];
+    return Array.isArray(result) ? result : [];
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
+async function resolveDnsRecords<T>(
+  label: string,
+  operation: () => Promise<T[]>,
+  fallbackOperation?: () => Promise<T[]>,
+): Promise<DnsLookup<T>> {
+  try {
+    const values = await runDnsOperation(label, operation);
     return { state: values.length > 0 ? 'found' : 'empty', values };
   } catch (error) {
+    const errorCode = dnsErrorCode(error);
+    if (DNS_EMPTY_CODES.has(errorCode)) return { state: 'empty', values: [] };
+
+    const transient = DNS_TRANSIENT_CODES.has(errorCode) || error instanceof DnsTimeoutError;
+    if (transient && fallbackOperation) {
+      try {
+        const values = await runDnsOperation(`${label} public DNS fallback`, fallbackOperation);
+        return { state: values.length > 0 ? 'found' : 'empty', values };
+      } catch (fallbackError) {
+        if (DNS_EMPTY_CODES.has(dnsErrorCode(fallbackError))) return { state: 'empty', values: [] };
+        return {
+          state: 'failed',
+          values: [],
+          error: fallbackError instanceof Error ? fallbackError.message : `DNS ${label} lookup failed`,
+        };
+      }
+    }
+
     return {
-      state: DNS_EMPTY_CODES.has(dnsErrorCode(error)) ? 'empty' : 'failed',
+      state: 'failed',
       values: [],
       error: error instanceof Error ? error.message : `DNS ${label} lookup failed`,
     };
-  } finally {
-    if (timer) clearTimeout(timer);
   }
 }
 
@@ -678,8 +717,8 @@ interface DnsCheckResult {
 
 async function checkDns(hostname: string, deep = false): Promise<DnsCheckResult> {
   const [a, aaaa] = await Promise.all([
-    resolveDnsRecords('A', () => dnsPromises.resolve4(hostname)),
-    resolveDnsRecords('AAAA', () => dnsPromises.resolve6(hostname)),
+    resolveDnsRecords('A', () => dnsPromises.resolve4(hostname), () => getFallbackDnsResolver().resolve4(hostname)),
+    resolveDnsRecords('AAAA', () => dnsPromises.resolve6(hostname), () => getFallbackDnsResolver().resolve6(hostname)),
   ]);
   const addresses = [...a.values, ...aaaa.values];
   const lookupFailed = a.state === 'failed' && aaaa.state === 'failed';
@@ -692,10 +731,10 @@ async function checkDns(hostname: string, deep = false): Promise<DnsCheckResult>
 
   // Mail/CAA lookups are best-effort and bounded by the same resolver budget.
   const [txt, mx, caa, dmarc] = await Promise.all([
-    resolveDnsRecords('TXT', () => dnsPromises.resolveTxt(hostname)),
-    resolveDnsRecords('MX', () => dnsPromises.resolveMx(hostname)),
-    resolveDnsRecords('CAA', () => dnsPromises.resolveCaa(hostname)),
-    resolveDnsRecords('DMARC TXT', () => dnsPromises.resolveTxt(`_dmarc.${hostname}`)),
+    resolveDnsRecords('TXT', () => dnsPromises.resolveTxt(hostname), () => getFallbackDnsResolver().resolveTxt(hostname)),
+    resolveDnsRecords('MX', () => dnsPromises.resolveMx(hostname), () => getFallbackDnsResolver().resolveMx(hostname)),
+    resolveDnsRecords('CAA', () => dnsPromises.resolveCaa(hostname), () => getFallbackDnsResolver().resolveCaa(hostname)),
+    resolveDnsRecords('DMARC TXT', () => dnsPromises.resolveTxt(`_dmarc.${hostname}`), () => getFallbackDnsResolver().resolveTxt(`_dmarc.${hostname}`)),
   ]);
   const flattenTxt = (entry: string | string[]) => (Array.isArray(entry) ? entry.join('') : String(entry));
   const txtValues = txt.values.map(flattenTxt);
@@ -703,7 +742,9 @@ async function checkDns(hostname: string, deep = false): Promise<DnsCheckResult>
   const posture: DnsPosture = {
     spf: txtValues.filter((value) => /^v=spf1\b/i.test(value)),
     dmarc: dmarcValues.find((value) => /^v=dmarc1\b/i.test(value)) ?? null,
-    mx: mx.values.map((entry) => entry.exchange),
+    // A null MX (RFC 7505) uses an empty exchange; keep only real hosts so the
+    // posture reports "no inbound mail" instead of an empty-string MX.
+    mx: mx.values.map((entry) => entry.exchange).filter((exchange) => exchange.length > 0),
     caa: caa.values.map((entry) => ({
       issue: entry.issue ?? null,
       issuewild: entry.issuewild ?? null,
@@ -1305,15 +1346,7 @@ export async function POST(request: Request) {
     }
 
     const targetUrl = normalizeTargetUrl(body.url);
-    await resolveAndBlockPrivateIp(targetUrl.hostname);
     const hostname = targetUrl.hostname;
-    const isHttps = targetUrl.protocol === 'https:';
-    const baseline = sanitizeBaseline(body.baseline);
-    // Deep mode adds passive HTML/X.509/DNS analysis on the same single target.
-    // It never probes extra ports, paths, or subdomains, so the endpoint stays a
-    // posture auditor rather than an active attack surface scanner.
-    const deep = body.scanDepth === 'deep';
-
     const rate = await consumeRateLimit(request, hostname, {
       endpoint: 'audit',
       ipLimit: 20,
@@ -1322,6 +1355,14 @@ export async function POST(request: Request) {
       cooldownMs: 10_000,
     });
     if (rate.limited) return rateLimitResponse(rate.retryAfter);
+
+    await resolveAndBlockPrivateIp(hostname);
+    const isHttps = targetUrl.protocol === 'https:';
+    const baseline = sanitizeBaseline(body.baseline);
+    // Deep mode adds passive HTML/X.509/DNS analysis on the same single target.
+    // It never probes extra ports, paths, or subdomains, so the endpoint stays a
+    // posture auditor rather than an active attack surface scanner.
+    const deep = body.scanDepth === 'deep';
 
     const [dnsResult, tlsResult, webResult, fileResults, corsProbes, standardsResults] = await Promise.all([
       checkDns(hostname, deep),

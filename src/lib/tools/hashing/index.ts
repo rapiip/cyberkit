@@ -1,6 +1,6 @@
 import type { ToolDefinition } from '../types';
-import { assertFile, asString, errorResult, MAX_FILE_BYTES } from '../validation';
-import { hashFileWithProgress, hashText } from '@/lib/security/hash';
+import { assertFile, asString, errorResult, MAX_FILE_BYTES, optionalString } from '../validation';
+import { hashFileWithProgress, hashText, type HashAlgorithm } from '@/lib/security/hash';
 import {
   checkPwnedPassword,
   estimatePasswordStrength,
@@ -9,96 +9,59 @@ import {
   secureRandomInt,
 } from '@/lib/security/password';
 
-export const md5GeneratorTool: ToolDefinition = {
-  id: 'md5-generator',
-  slug: 'md5-generator',
-  name: 'MD5 Generator',
-  category: 'hashing',
-  description: 'Generate MD5 hash from text input. MD5 produces a 128-bit hash value. Note: MD5 is considered cryptographically broken and should not be used for security purposes.',
-  shortDescription: 'Generate MD5 hash from text',
-  tags: ['md5', 'hash', 'checksum', 'digest'],
-  difficulty: 'beginner',
-  executionType: 'client',
-  isFeatured: false,
-  inputs: [
-    { id: 'input', label: 'Input Text', type: 'textarea', placeholder: 'Enter text to hash...', required: true },
-  ],
-  execute: async (inputs) => {
-    const input = asString(inputs.input, 'Input text');
-    const result = await hashText('MD5', input);
-    return {
-      success: true,
-      summary: `MD5 (legacy): ${result}`,
-      data: { hash: result, algorithm: 'MD5', length: '128-bit', trustedForSecurity: false },
-      rawOutput: result,
-      explanation: 'MD5 produces a 128-bit digest, but it is legacy and collision-prone. Use it only for compatibility or weak checksum workflows, not security decisions.',
-    };
-  },
+const hashAlgorithmMetadata: Record<HashAlgorithm, { length: string; trustedForSecurity: boolean; legacy: boolean }> = {
+  MD5: { length: '128-bit', trustedForSecurity: false, legacy: true },
+  'SHA-1': { length: '160-bit', trustedForSecurity: false, legacy: true },
+  'SHA-256': { length: '256-bit', trustedForSecurity: true, legacy: false },
+  'SHA-512': { length: '512-bit', trustedForSecurity: true, legacy: false },
 };
 
-export const sha1GeneratorTool: ToolDefinition = {
-  id: 'sha1-generator',
-  slug: 'sha1-generator',
-  name: 'SHA-1 Generator',
+export const hashGeneratorTool: ToolDefinition = {
+  id: 'hash-generator',
+  slug: 'hash-generator',
+  name: 'Text Hash Generator',
   category: 'hashing',
-  description: 'Generate SHA-1 hash from text input. SHA-1 produces a 160-bit hash value. Note: SHA-1 is considered weak for cryptographic purposes.',
-  shortDescription: 'Generate SHA-1 hash from text',
-  tags: ['sha1', 'sha-1', 'hash', 'digest'],
-  difficulty: 'beginner',
-  executionType: 'client',
-  isFeatured: false,
-  inputs: [
-    { id: 'input', label: 'Input Text', type: 'textarea', placeholder: 'Enter text to hash...', required: true },
-  ],
-  execute: async (inputs) => {
-    const result = await hashText('SHA-1', asString(inputs.input, 'Input text'));
-    return {
-      success: true,
-      summary: `SHA-1 (legacy): ${result}`,
-      data: { hash: result, algorithm: 'SHA-1', length: '160-bit', trustedForSecurity: false },
-      rawOutput: result,
-      explanation: 'SHA-1 is retained for compatibility and checksum comparison, but should not be treated as collision-resistant for modern security use.',
-    };
-  },
-};
-
-export const sha256GeneratorTool: ToolDefinition = {
-  id: 'sha256-generator',
-  slug: 'sha256-generator',
-  name: 'SHA-256 Generator',
-  category: 'hashing',
-  description: 'Generate SHA-256 hash from text input. SHA-256 is part of the SHA-2 family and produces a 256-bit hash value. It is widely used in security applications and protocols.',
-  shortDescription: 'Generate SHA-256 hash from text',
-  tags: ['sha256', 'sha-256', 'hash', 'sha2', 'digest'],
+  description: 'Generate MD5, SHA-1, SHA-256, or SHA-512 hashes from text input. Pick the algorithm once instead of switching between separate generator tools.',
+  shortDescription: 'Generate MD5, SHA-1, SHA-256, or SHA-512 text hashes',
+  tags: ['hash', 'md5', 'sha1', 'sha256', 'sha512', 'checksum', 'digest'],
   difficulty: 'beginner',
   executionType: 'client',
   isFeatured: true,
   inputs: [
     { id: 'input', label: 'Input Text', type: 'textarea', placeholder: 'Enter text to hash...', required: true },
+    {
+      id: 'algorithm',
+      label: 'Algorithm',
+      type: 'select',
+      defaultValue: 'SHA-256',
+      options: [
+        { label: 'SHA-256 (recommended)', value: 'SHA-256' },
+        { label: 'SHA-512', value: 'SHA-512' },
+        { label: 'SHA-1 (legacy)', value: 'SHA-1' },
+        { label: 'MD5 (legacy)', value: 'MD5' },
+      ],
+    },
   ],
   execute: async (inputs) => {
-    const result = await hashText('SHA-256', asString(inputs.input, 'Input text'));
-    return { success: true, summary: `SHA-256: ${result}`, data: { hash: result, algorithm: 'SHA-256', length: '256-bit' }, rawOutput: result };
-  },
-};
-
-export const sha512GeneratorTool: ToolDefinition = {
-  id: 'sha512-generator',
-  slug: 'sha512-generator',
-  name: 'SHA-512 Generator',
-  category: 'hashing',
-  description: 'Generate SHA-512 hash from text input. SHA-512 is part of the SHA-2 family and produces a 512-bit hash value, offering strong collision resistance.',
-  shortDescription: 'Generate SHA-512 hash from text',
-  tags: ['sha512', 'sha-512', 'hash', 'sha2', 'digest'],
-  difficulty: 'beginner',
-  executionType: 'client',
-  isFeatured: false,
-  inputs: [
-    { id: 'input', label: 'Input Text', type: 'textarea', placeholder: 'Enter text to hash...', required: true },
-  ],
-  execute: async (inputs) => {
-    const result = await hashText('SHA-512', asString(inputs.input, 'Input text'));
-    return { success: true, summary: `SHA-512: ${result}`, data: { hash: result, algorithm: 'SHA-512', length: '512-bit' }, rawOutput: result };
+    const input = asString(inputs.input, 'Input text');
+    const requested = optionalString(inputs.algorithm, 'SHA-256') as HashAlgorithm;
+    const algorithm = Object.hasOwn(hashAlgorithmMetadata, requested) ? requested : 'SHA-256';
+    const metadata = hashAlgorithmMetadata[algorithm];
+    const result = await hashText(algorithm, input);
+    return {
+      success: true,
+      summary: `${algorithm}${metadata.legacy ? ' (legacy)' : ''}: ${result}`,
+      data: {
+        hash: result,
+        algorithm,
+        length: metadata.length,
+        trustedForSecurity: metadata.trustedForSecurity,
+      },
+      rawOutput: result,
+      explanation: metadata.legacy
+        ? `${algorithm} is retained for compatibility and checksum comparison, but is not suitable for modern security decisions.`
+        : `${algorithm} produces a strong digest suitable for integrity checks and security workflows.`,
+    };
   },
 };
 
@@ -528,7 +491,6 @@ export const randomStringTool: ToolDefinition = {
 };
 
 export const hashingTools: ToolDefinition[] = [
-  md5GeneratorTool, sha1GeneratorTool, sha256GeneratorTool, sha512GeneratorTool,
-  hmacGeneratorTool, uuidGeneratorTool, passwordGeneratorTool, passwordStrengthTool,
+  hashGeneratorTool, hmacGeneratorTool, uuidGeneratorTool, passwordGeneratorTool, passwordStrengthTool,
   pwnedPasswordTool, hashIdentifierTool, fileHashTool, randomStringTool,
 ];

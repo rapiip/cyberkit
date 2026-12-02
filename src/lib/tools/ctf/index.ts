@@ -73,11 +73,15 @@ export const regexTesterTool: ToolDefinition = {
       const regex = new RegExp(pattern, flags);
       const matches: { match: string; index: number; groups?: Record<string, string> }[] = [];
       let m;
+      let capped = false;
       if (flags.includes('g')) {
         while ((m = regex.exec(input)) !== null) {
+          if (matches.length === 300) {
+            capped = true;
+            break;
+          }
           matches.push({ match: m[0], index: m.index, groups: m.groups });
           if (!m[0]) break; // prevent infinite loop on zero-length matches
-          if (matches.length > 300) break; // prevent high memory allocation / ReDoS hangs
         }
       } else {
         m = regex.exec(input);
@@ -88,7 +92,7 @@ export const regexTesterTool: ToolDefinition = {
       }`;
       return {
         success: true,
-        summary: `${matches.length >= 300 ? '300+ (capped)' : matches.length} match(es) found${warnings.length ? ' with warning' : ''}`,
+        summary: `${capped ? '300+ (capped)' : matches.length} match(es) found${warnings.length ? ' with warning' : ''}`,
         data: { matches, pattern, flags, warnings },
         rawOutput: raw,
         items: [

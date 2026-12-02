@@ -6,6 +6,7 @@ import {
   jsonError,
   normalizeTargetUrl,
   parseJsonBody,
+  readTextResponse,
   rateLimitResponse,
   resolveAndBlockPrivateIp,
   TIMEOUTS,
@@ -49,11 +50,17 @@ export async function POST(request: Request) {
       });
     }
 
-    const content = await response.text();
+    let content = '';
+    try {
+      content = await readTextResponse(response, { limitBytes: 100_000 });
+    } catch (error) {
+      if (!(error instanceof Error) || !('code' in error) || error.code !== 'RESPONSE_TOO_LARGE') throw error;
+      content = 'robots.txt exceeds the 100000-byte response limit.';
+    }
     return NextResponse.json({
       success: true,
       found: response.ok,
-      content: content.slice(0, 100000),
+      content,
       status: response.status,
     });
   } catch (error) {

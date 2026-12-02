@@ -5,6 +5,7 @@ import {
   fetchWithTimeout,
   jsonError,
   parseJsonBody,
+  readTextResponse,
   rateLimitResponse,
   TIMEOUTS,
 } from '@/lib/server/scanner';
@@ -56,7 +57,7 @@ export async function POST(request: Request) {
       );
     }
 
-    const range = (await response.text())
+    const range = (await readTextResponse(response, { allowedContentTypes: [/text\/plain/i], limitBytes: 2 * 1024 * 1024 }))
       .split('\n')
       .map((row) => row.trim())
       .map((row) => row.match(/^([A-F0-9]{35}):(\d+)$/i))
@@ -72,6 +73,8 @@ export async function POST(request: Request) {
         provider: 'Have I Been Pwned Pwned Passwords',
         hashPrefix,
         range,
+        matches: range,
+        count: range.reduce((total, match) => total + match.count, 0),
       },
       {
         headers: {
