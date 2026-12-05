@@ -31,48 +31,47 @@ export default function WorkspacesPage() {
             Choose a workflow to see its tools, from website audits to local file analysis.
           </p>
         </div>
-        <div className="catalog-count" aria-label={`${workspaceRegistry.length} focused workspaces`}>
-          <strong>{workspaceRegistry.length}</strong>
-          <span>focused workspaces</span>
-        </div>
+        <nav aria-label="Workspace groups" className="flex flex-wrap gap-x-5 text-sm font-medium text-cyber-cyan">
+          {groups.map(({ maturity, workspaces }) => (
+            <a key={maturity} href={`#${maturity}-workspaces`} className="inline-flex min-h-11 items-center gap-2 hover:underline">
+              {maturity === 'core' ? 'Core' : 'Utilities'}
+              <span className="text-xs text-muted-foreground">{workspaces.length}</span>
+            </a>
+          ))}
+          <a href="#experimental-workspaces" className="inline-flex min-h-11 items-center hover:underline">Labs</a>
+        </nav>
       </header>
 
       {groups.map(({ maturity, workspaces }) => (
         <section key={maturity} aria-labelledby={`${maturity}-workspaces`}>
           <div className="mb-4 flex flex-wrap items-end justify-between gap-2">
             <div>
-              <h2 id={`${maturity}-workspaces`} className="text-xl font-semibold">
+              <h2 id={`${maturity}-workspaces`} className="scroll-mt-24 text-xl font-semibold">
                 {maturity === 'core' ? 'Core workflows' : 'Utility workbenches'}
               </h2>
               <p className="mt-1 text-sm text-muted-foreground">{maturityCopy[maturity]}</p>
             </div>
-            <span className="text-xs text-muted-foreground">{workspaces.length} workspaces</span>
           </div>
-          <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-3">
+          <div className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,19rem),1fr))] gap-3">
             {workspaces.map((workspace) => (
               <Link
                 key={workspace.id}
                 href={workspace.canonicalPath}
                 data-workspace={workspace.id}
-                className="workspace-entry glass-card interactive-card group flex min-h-48 flex-col p-5 transition-all hover:border-[color:var(--accent-border)]"
+                className="workspace-entry glass-card interactive-card group flex flex-col p-4"
               >
-                <div className="flex items-start justify-between gap-3">
+                <div className="flex items-center gap-3">
                   <div className="workspace-glyph">
                     <WorkspaceIcon name={workspace.icon} />
                   </div>
-                  <div className="flex gap-2">
-                    {workspace.priority && <span className="badge badge-green">Priority</span>}
-                  </div>
+                  <h3 className="text-base font-semibold leading-5 tracking-tight">{workspace.name}</h3>
                 </div>
-                <h3 className="mt-5 text-lg font-semibold tracking-tight transition-colors group-hover:text-foreground">
-                  {workspace.name}
-                </h3>
                 <p className="mt-2 flex-1 text-sm leading-6 text-muted-foreground">
                   {workspace.description}
                 </p>
                 <div className="mt-4 flex items-center justify-between border-t border-border pt-4 text-xs">
                   <span className="text-muted-foreground">{workspace.toolIds.length} capabilities</span>
-                  <span className="flex items-center gap-1 text-cyber-cyan">
+                  <span className="flex items-center gap-1 text-[color:var(--workspace-ink)]">
                     Open workspace <ArrowRight size={13} />
                   </span>
                 </div>
@@ -85,7 +84,7 @@ export default function WorkspacesPage() {
       <section aria-labelledby="experimental-workspaces">
         <div className="mb-4">
           <p className="app-section-label mb-2">Practice</p>
-          <h2 id="experimental-workspaces" className="text-xl font-semibold">Experimental</h2>
+          <h2 id="experimental-workspaces" className="scroll-mt-24 text-xl font-semibold">Experimental</h2>
           <p className="mt-1 text-sm text-muted-foreground">{maturityCopy.experimental}</p>
         </div>
         <Link

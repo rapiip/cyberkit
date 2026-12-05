@@ -119,16 +119,13 @@ export default function Dashboard() {
   };
 
   return (
-    <div className="page-shell space-y-9">
+    <div className="page-shell space-y-8 @container">
       <header className="dashboard-hero">
         <div>
-          <h1 className="text-4xl font-semibold leading-tight tracking-[-.055em] md:text-5xl">Security workbench</h1>
-          <p className="mt-3 max-w-lg text-sm leading-6 text-muted-foreground md:text-base">
-            Find a tool or choose an investigation below.
-          </p>
+          <h1 className="text-[clamp(1.65rem,5cqw,2.75rem)] font-semibold leading-tight tracking-[-.045em]">Security workbench</h1>
         </div>
 
-        <div className="relative w-full text-left lg:max-w-md" onBlur={handleSearchBlur} onKeyDown={handleSearchKeyDown}>
+        <div className="relative w-full text-left" onBlur={handleSearchBlur} onKeyDown={handleSearchKeyDown}>
           <Search size={16} className="absolute left-4 top-1/2 -translate-y-1/2 text-muted-foreground" aria-hidden="true" />
           <input
             value={searchQuery}
@@ -206,22 +203,22 @@ export default function Dashboard() {
             Browse workspace catalog <ArrowRight size={13} />
           </Link>
         </div>
-        <div className="grid gap-3 lg:grid-cols-2">
+        <div className="grid gap-3 @min-[40rem]:grid-cols-2">
           {goalEntries.map((goal) => {
             const Icon = goal.icon;
             return (
-              <article key={goal.title} className="glass-card grid grid-cols-[auto_1fr] content-start gap-x-4 p-5">
-                <div className="row-span-3 flex h-10 w-10 items-center justify-center rounded-md border border-cyber-cyan/14 bg-cyber-cyan/8 text-cyber-cyan">
+              <article key={goal.title} data-workspace={goal.href.split("/").pop()} className="investigation glass-card relative grid grid-cols-[auto_minmax(0,1fr)] grid-rows-[auto_1fr_auto] gap-x-3 px-4 pt-4 pb-2">
+                <div className="workspace-glyph row-span-3">
                   <Icon size={20} aria-hidden="true" />
                 </div>
                 <h3 className="text-base font-semibold tracking-tight">{goal.title}</h3>
                 <p className="col-start-2 mt-1 text-sm leading-6 text-muted-foreground">{goal.description}</p>
-                <div className="col-start-2 mt-3 flex flex-wrap items-center gap-3">
-                  <Link href={goal.href} className="inline-flex min-h-8 items-center gap-2 text-sm font-medium text-cyber-cyan hover:underline">
+                <div className="col-start-2 mt-1 flex flex-wrap items-center gap-x-4">
+                  <Link href={goal.href} className="inline-flex min-h-11 items-center gap-2 text-sm font-medium text-[color:var(--workspace-ink)] after:absolute after:inset-0 hover:underline">
                     {goal.action} <ArrowRight size={13} />
                   </Link>
                   {goal.secondary && (
-                    <Link href={goal.secondary.href} className="text-xs text-muted-foreground hover:text-cyber-cyan">
+                    <Link href={goal.secondary.href} className="relative inline-flex min-h-11 items-center text-sm underline underline-offset-4 text-muted-foreground hover:text-cyber-cyan">
                       {goal.secondary.label}
                     </Link>
                   )}
@@ -239,12 +236,12 @@ export default function Dashboard() {
         </div>
         <ul className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,18rem),1fr))] gap-x-6 border-t border-border">
           {priorityWorkspaces.map((workspace) => (
-            <li key={workspace.id} className="border-b border-border">
+            <li data-workspace={workspace.id} key={workspace.id} className="border-b border-border">
               <Link
                 href={workspace.canonicalPath}
                 className="group flex h-full items-start gap-3 rounded-sm px-2 py-3 hover:bg-surface-hover focus-visible:bg-surface-hover"
               >
-                <span className="mt-0.5 shrink-0 text-cyber-cyan" aria-hidden="true">
+                <span className="mt-0.5 shrink-0 text-[color:var(--workspace-ink)]" aria-hidden="true">
                   <WorkspaceIcon name={workspace.icon} size={18} />
                 </span>
                 <span className="min-w-0 flex-1">
