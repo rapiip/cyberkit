@@ -1,4 +1,4 @@
-import type { ToolDefinition } from '../types';
+import type { Finding, ToolDefinition } from '../types';
 import { asString, errorResult, hasNestedQuantifier, optionalString } from '../validation';
 import { executeTransformOperationToBytes, formatTransformOutput } from '@/lib/tools/transforms/engine';
 
@@ -20,13 +20,13 @@ export const xorHelperTool: ToolDefinition = {
     const outFmt = optionalString(inputs.outputFormat, 'text');
     try {
       const outBytes = executeTransformOperationToBytes(
-        outFmt === 'hex' ? 'xor-hex' : 'xor-text',
+        'xor-text',
         new TextEncoder().encode(inputStr),
         { xorKey: keyStr, xorInputFormat: inFmt === 'hex' ? 'hex' : 'text' }
       );
       if (outFmt === 'hex') {
         const hex = formatTransformOutput(outBytes, 'hex');
-        return { success: true, summary: 'XOR operation complete', data: { result: hex }, rawOutput: hex };
+        return { success: true, summary: 'XOR operation complete', data: { result: hex, outputFormat: 'hex' }, rawOutput: hex };
       }
       let text: string;
       let binaryFallback = false;
@@ -67,37 +67,78 @@ export const regexTesterTool: ToolDefinition = {
     try {
       if (!/^[dgimsuvy]*$/.test(flags)) throw new Error('Invalid regex flags. Use JavaScript flags such as g, i, m, s, u, v, y, or d.');
       const warnings: string[] = [];
+      const findings: Finding[] = [];
       if (hasNestedQuantifier(pattern)) {
-        warnings.push('Pattern contains nested quantifiers and may be vulnerable to catastrophic backtracking on large input.');
+        const warning = 'Pattern contains nested or ambiguous quantifiers and may be vulnerable to catastrophic backtracking (ReDoS) on large input.';
+        warnings.push(warning);
+        findings.push({
+          id: 'regex-catastrophic-backtracking',
+          title: 'Potential ReDoS pattern detected',
+          severity: 'medium',
+          confidence: 'medium',
+          evidence: `Pattern /${pattern}/${flags} contains nested or overlapping quantified expressions.`,
+          remediation: 'Refactor nested quantifiers into linear-time expressions or bounded repetitions before using this regex on untrusted input.',
+          source: 'regex-tester',
+          references: ['https://owasp.org/www-community/attacks/Regular_expression_Denial_of_Service_-_ReDoS'],
+        });
       }
       const regex = new RegExp(pattern, flags);
-      const matches: { match: string; index: number; groups?: Record<string, string> }[] = [];
-      let m;
+      const matches: { match: string; index: number; captures: Array<string | undefined>; groups?: Record<string, string> }[] = [];
+      let m: RegExpExecArray | null;
       let capped = false;
-      if (flags.includes('g')) {
+      if (flags.includes('g') || flags.includes('y')) {
         while ((m = regex.exec(input)) !== null) {
           if (matches.length === 300) {
             capped = true;
             break;
           }
-          matches.push({ match: m[0], index: m.index, groups: m.groups });
-          if (!m[0]) break; // prevent infinite loop on zero-length matches
+          matches.push({ match: m[0], index: m.index, captures: m.slice(1), groups: m.groups });
+          if (m[0] === '') {
+            if (regex.lastIndex >= input.length) break;
+            regex.lastIndex += 1;
+          }
         }
       } else {
         m = regex.exec(input);
-        if (m) matches.push({ match: m[0], index: m.index, groups: m.groups });
+        if (m) matches.push({ match: m[0], index: m.index, captures: m.slice(1), groups: m.groups });
       }
+      const formatMatchGroups = (entry: (typeof matches)[number]) => {
+        const parts: string[] = [];
+        if (entry.captures.length > 0) {
+          parts.push(`groups=[${entry.captures.map((val) => (val === undefined ? 'undefined' : JSON.stringify(val))).join(', ')}]`);
+        }
+        if (entry.groups && Object.keys(entry.groups).length > 0) {
+          parts.push(`named=${JSON.stringify(entry.groups)}`);
+        }
+        return parts.join(' ');
+      };
       const raw = `${warnings.map((warning) => `Warning: ${warning}`).join('\n')}${warnings.length ? '\n\n' : ''}${
-        matches.length ? matches.map((m, i) => `Match ${i + 1}: "${m.match}" at index ${m.index}`).join('\n') : 'No matches'
+        matches.length
+          ? matches
+              .map((entry, i) => {
+                const detail = formatMatchGroups(entry);
+                return `Match ${i + 1}: "${entry.match}" at index ${entry.index}${detail ? ` (${detail})` : ''}`;
+              })
+              .join('\n')
+          : 'No matches'
       }`;
       return {
         success: true,
         summary: `${capped ? '300+ (capped)' : matches.length} match(es) found${warnings.length ? ' with warning' : ''}`,
         data: { matches, pattern, flags, warnings },
         rawOutput: raw,
+        findings,
         items: [
           ...warnings.map((warning) => ({ label: 'Warning', value: warning, status: 'warn' as const })),
-          ...matches.map((match, i) => ({ label: `Match ${i + 1}`, value: `"${match.match}" at index ${match.index}`, status: 'pass' as const })),
+          ...matches.map((entry, i) => {
+            const detail = formatMatchGroups(entry);
+            return {
+              label: `Match ${i + 1}`,
+              value: `"${entry.match}" at index ${entry.index}`,
+              status: 'pass' as const,
+              ...(detail ? { details: detail } : {}),
+            };
+          }),
         ],
       };
     } catch (error) {

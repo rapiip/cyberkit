@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" role="img" aria-label="CyberKit">
+  <rect width="512" height="512" fill="#15151c"/>
+  <path d="M256 108 380 154v90c0 78-52 138-124 164-72-26-124-86-124-164v-90Z" fill="none" stroke="#bdaaff" stroke-width="24" stroke-linejoin="round"/>
+  <path d="M256 186v140M198 228l58 48 58-48" fill="none" stroke="#f5f3fa" stroke-width="24" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

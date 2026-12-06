@@ -16,7 +16,10 @@ import {
 } from 'lucide-react';
 import WorkspaceIcon from '@/components/workspaces/WorkspaceIcon';
 import { useHistoryStore } from '@/lib/store';
+import { allToolMetadata } from '@/lib/tools/metadata';
 import {
+  getWorkspaceToolHref,
+  nextSelectionIndex,
   priorityWorkspaces,
   searchWorkspaceNavigation,
 } from '@/lib/tools/workspace-navigation';
@@ -90,12 +93,14 @@ export default function Dashboard() {
   const router = useRouter();
   const [searchQuery, setSearchQuery] = useState('');
   const [isSearchOpen, setIsSearchOpen] = useState(false);
+  const [activeSearchIndex, setActiveSearchIndex] = useState(0);
   const { entries, loadFromStorage } = useHistoryStore();
   const searchResults = useMemo(
     () => (searchQuery.trim() ? searchWorkspaceNavigation(searchQuery).slice(0, 8) : []),
     [searchQuery]
   );
   const showSearch = isSearchOpen && searchQuery.trim().length > 0;
+  const safeSearchIndex = Math.min(activeSearchIndex, Math.max(searchResults.length - 1, 0));
 
   useEffect(() => {
     loadFromStorage();
@@ -105,6 +110,19 @@ export default function Dashboard() {
     if (event.key === 'Escape' && isSearchOpen) {
       event.preventDefault();
       setIsSearchOpen(false);
+      return;
+    }
+    if (!showSearch || searchResults.length === 0) return;
+    if (event.key === 'ArrowDown') {
+      event.preventDefault();
+      setActiveSearchIndex((index) => nextSelectionIndex(index, 'next', searchResults.length));
+    } else if (event.key === 'ArrowUp') {
+      event.preventDefault();
+      setActiveSearchIndex((index) => nextSelectionIndex(index, 'previous', searchResults.length));
+    } else if (event.key === 'Enter' && searchResults[safeSearchIndex]) {
+      event.preventDefault();
+      setIsSearchOpen(false);
+      router.push(searchResults[safeSearchIndex].href);
     }
   };
 
@@ -129,12 +147,17 @@ export default function Dashboard() {
           <Search size={16} className="absolute left-4 top-1/2 -translate-y-1/2 text-muted-foreground" aria-hidden="true" />
           <input
             value={searchQuery}
-            onChange={(event) => setSearchQuery(event.target.value)}
+            onChange={(event) => {
+              setSearchQuery(event.target.value);
+              setActiveSearchIndex(0);
+              setIsSearchOpen(true);
+            }}
             onFocus={() => setIsSearchOpen(true)}
             placeholder="Search workspaces and tools"
             aria-label="Jump to a workflow, workspace, or tool"
             aria-expanded={showSearch}
             aria-controls="dashboard-search-results"
+            aria-activedescendant={showSearch && searchResults[safeSearchIndex] ? `dashboard-result-${safeSearchIndex}` : undefined}
             role="combobox"
             aria-autocomplete="list"
             className="input-cyber py-3 pl-12 pr-4 text-sm"
@@ -142,28 +165,42 @@ export default function Dashboard() {
           {showSearch && (
             <div
               id="dashboard-search-results"
+              role="listbox"
+              aria-label="Search results"
               className="glass-card absolute z-20 mt-2 w-full overflow-hidden border border-[color:var(--accent-border)] py-2 shadow-[0_20px_60px_rgba(0,0,0,0.4)]"
             >
               {searchResults.length > 0 ? (
-                searchResults.map((result) => (
-                  <button
-                    key={`${result.kind}-${result.id}`}
-                    type="button"
-                    className="flex w-full items-center gap-3 px-4 py-3 text-left transition-colors hover:bg-surface-hover focus-visible:bg-surface-hover"
-                    onClick={() => {
-                      setIsSearchOpen(false);
-                      router.push(result.href);
-                    }}
-                  >
-                    <span className="min-w-0 flex-1">
-                      <span className="block text-sm font-medium">{result.name}</span>
-                      <span className="block truncate text-xs text-muted-foreground">
-                        {result.kind === 'tool' ? `In ${result.workspaceName}` : result.description}
-                      </span>
-                    </span>
-                    <span className="badge badge-cyan capitalize">{result.kind}</span>
-                  </button>
-                ))
+                searchResults.map((result, index) => {
+                  const active = index === safeSearchIndex;
+                  return (
+                    <div
+                      key={`${result.kind}-${result.id}`}
+                      id={`dashboard-result-${index}`}
+                      role="option"
+                      aria-selected={active}
+                    >
+                      <button
+                        type="button"
+                        className={`flex w-full items-center gap-3 px-4 py-3 text-left transition-colors ${
+                          active ? 'bg-surface-hover text-foreground' : 'hover:bg-surface-hover focus-visible:bg-surface-hover'
+                        }`}
+                        onMouseEnter={() => setActiveSearchIndex(index)}
+                        onClick={() => {
+                          setIsSearchOpen(false);
+                          router.push(result.href);
+                        }}
+                      >
+                        <span className="min-w-0 flex-1">
+                          <span className="block text-sm font-medium">{result.name}</span>
+                          <span className="block truncate text-xs text-muted-foreground">
+                            {result.kind === 'tool' ? `In ${result.workspaceName}` : result.description}
+                          </span>
+                        </span>
+                        <span className="badge badge-cyan capitalize">{result.kind}</span>
+                      </button>
+                    </div>
+                  );
+                })
               ) : (
                 <div className="px-4 py-8 text-center text-sm text-muted-foreground" role="status">
                   No workspace or capability matched &quot;{searchQuery}&quot;.
@@ -181,15 +218,24 @@ export default function Dashboard() {
             <Link href="/history" className="text-xs text-muted-foreground hover:text-cyber-cyan">View history</Link>
           </div>
           <div className="glass-card divide-y divide-border">
-            {entries.slice(0, 4).map((entry) => (
-              <div key={entry.id} className="flex items-center gap-3 px-4 py-3">
-                <Globe2 size={15} className="shrink-0 text-muted-foreground" />
-                <span className="min-w-0 flex-1 truncate text-sm font-medium">{entry.toolName}</span>
-                <span className="text-xs text-muted-foreground">
-                  {formatDate(entry.createdAt)}
-                </span>
-              </div>
-            ))}
+            {entries.slice(0, 4).map((entry) => {
+              const matchedTool = allToolMetadata.find((tool) => tool.id === entry.toolId);
+              const href = matchedTool ? getWorkspaceToolHref(matchedTool) : '/history';
+              return (
+                <Link
+                  key={entry.id}
+                  href={href}
+                  className="flex items-center gap-3 px-4 py-3 transition-colors hover:bg-surface-hover"
+                >
+                  <Globe2 size={15} className="shrink-0 text-muted-foreground" aria-hidden="true" />
+                  <span className="min-w-0 flex-1 truncate text-sm font-medium">{entry.toolName}</span>
+                  <span className="text-xs text-muted-foreground">
+                    {formatDate(entry.createdAt)}
+                  </span>
+                  <ArrowRight size={13} className="shrink-0 text-muted-foreground" aria-hidden="true" />
+                </Link>
+              );
+            })}
           </div>
         </section>
       )}

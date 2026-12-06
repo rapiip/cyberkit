@@ -1,4 +1,6 @@
-import type { TransformStep } from '@/lib/tools/transforms/engine';
+import { listTransformOperations, type TransformOperationId, type TransformStep } from '@/lib/tools/transforms/engine';
+
+const VALID_OPERATION_IDS = new Set<string>(listTransformOperations().map((op) => op.id));
 
 /**
  * Saved transformation-pipeline recipes.
@@ -49,10 +51,10 @@ export function parseRecipes(raw: string | null): SavedRecipe[] {
       const steps = candidate.steps.flatMap((step, index) => {
         if (typeof step !== 'object' || step === null) return [];
         const value = step as Partial<TransformStep>;
-        if (typeof value.operationId !== 'string') return [];
+        if (typeof value.operationId !== 'string' || !VALID_OPERATION_IDS.has(value.operationId)) return [];
         return [{
           id: typeof value.id === 'string' && value.id ? value.id : `restored-step-${index}`,
-          operationId: value.operationId,
+          operationId: value.operationId as TransformOperationId,
           enabled: value.enabled !== false,
           options: typeof value.options === 'object' && value.options !== null ? value.options : {},
         } as TransformStep];

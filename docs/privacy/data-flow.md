@@ -7,8 +7,7 @@ and query the deployment's configured resolver. If that resolver returns a
 transient failure, DNS record lookups retry against Cloudflare, Google, and
 Quad9 public recursive DNS; this fallback is visible in provider metadata.
 Authoritative empty answers do not trigger the fallback because they are valid
-DNS responses. The DNS-over-HTTPS comparison tool separately queries Google
-Public DNS by design. Avoid submitting sensitive internal hostnames.
+DNS responses. The DNS-over-HTTPS tool queries Google Public DNS by design, and the DNS Propagation checker queries Cloudflare (`1.1.1.1`), Google (`8.8.8.8`), and Quad9 (`9.9.9.9`) in parallel without any API key. Avoid submitting sensitive internal hostnames.
 
 ## Pwned Password
 
@@ -52,8 +51,9 @@ JWT parsing and verification run locally. The inspector:
 - applies configurable clock skew;
 - detects unsigned, unknown/weak, expired, missing-exp, future, and suspicious
   lifetime conditions;
-- optionally verifies HS256/384/512 or RS256/384/512 with a secret, SPKI public
-  key, or pasted JWKS.
+- optionally verifies HS256/384/512, RS256/384/512, PS256/384/512, or ES256/384/512 with a secret, SPKI public
+  key, or pasted JWKS (requiring an exact `kid` match when the token header specifies `kid`).
+- flags suspicious header injection parameters (`jku`, `x5u`, embedded `jwk`, `kid` path/SQL patterns) and case-insensitive `alg=none`.
 
 Decoded tokens are never described as authentic. Only a successful Web Crypto
 signature operation produces `verified`. Sensitive claim values are masked in
@@ -114,8 +114,8 @@ Capability runs inside a workspace are collected in memory so several panels can
 be summarised into one report. That collection is an export path, so it enforces
 the same restriction list as history and saved reports:
 
-- results from `PERSISTENCE_RESTRICTED_TOOL_IDS` panels are refused by the
-  session store, and the report builder refuses them again if called directly;
+- results from `PERSISTENCE_RESTRICTED_TOOL_IDS` panels (passwords, JWT, secret scanner, file triage, IOC extractor, HMAC generator, file hash, and random string generator) are refused by the
+  session store, value commands, and report builder;
 - the collection lives only in the current tab's memory. It is never written to
   `localStorage` and disappears on reload;
 - a workspace whose panels are all restricted states that reporting is disabled
@@ -161,6 +161,8 @@ reputation providers that are configured on the deployment:
 | VirusTotal | `VIRUSTOTAL_API_KEY` | ip, domain, url, hash |
 | AbuseIPDB | `ABUSEIPDB_API_KEY` | ip |
 | URLhaus | `URLHAUS_AUTH_KEY` | ip, domain, url |
+| AlienVault OTX | `OTX_API_KEY` | ip, domain, url, hash |
+| GreyNoise Community | `GREYNOISE_API_KEY` | ip |
 
 Constraints on that path:
 

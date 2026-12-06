@@ -16,6 +16,37 @@ export interface ChangelogEntry {
 
 export const changelog: ChangelogEntry[] = [
   {
+    version: '0.4.0',
+    date: '2026-12-06',
+    summary: 'Platform features, zero-key threat intel, 4 new Domain/IP tools, 2 new OWASP labs, Light/Dark theme, and deep hardening.',
+    changes: [
+      {
+        kind: 'added',
+        text: 'Four new Domain & IP Intelligence tools: Email Auth Audit (SPF, DMARC, DKIM, MTA-STS, BIMI), DNS Propagation Checker (Cloudflare, Google, Quad9), FCrDNS Validator, and IP Reputation Check.',
+      },
+      {
+        kind: 'added',
+        text: 'Zero-key free threat intelligence APIs integrated out of the box: Shodan InternetDB (open ports, CVEs, CPEs), RIPEstat BGP/RPKI ROA validity, FIRST EPSS exploitation scores, OSV.dev affected packages, and multi-resolver DoH, plus optional AlienVault OTX and GreyNoise Community keys.',
+      },
+      {
+        kind: 'added',
+        text: 'Two new interactive OWASP labs (SSRF Lab and JWT Manipulation Lab, bringing the total to 9 labs) plus interactive defense toggles and fixes across all existing labs.',
+      },
+      {
+        kind: 'added',
+        text: 'Watchlist monitoring with hashed watch IDs, CRON_SECRET-protected scheduled in-process re-audits, snapshot diffing, and score-drop alerts.',
+      },
+      {
+        kind: 'added',
+        text: 'Finding triage, multi-format exports (HTML, CSV with formula neutralization, SARIF 2.1.0, Markdown, JSON, lazy-loaded PDF), encrypted share links with one-time revoke tokens, Dark/Light/System theme toggle, and hardened offline PWA shell.',
+      },
+      {
+        kind: 'fixed',
+        text: 'Hardened SSRF blocking for IPv6 NAT64 (64:ff9b::/96) and 6to4 (2002::/16), cross-site CSRF origin guards on API mutations, Redis PEXPIRE NX rate-limit recovery, Zustand pre-hydration data preservation, JWT ES256/PS256 + strict kid verification, and lazy-loaded zxcvbn/jsPDF bundles.',
+      },
+    ],
+  },
+  {
     version: '0.3.2',
     date: '2026-12-02',
     summary: 'History filtering and stricter validation for network and utility inputs.',

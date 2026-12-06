@@ -269,9 +269,30 @@ const serverFixtures: Record<string, ServerFixture> = {
         },
       },
       helpers: {
-        spf: { present: true, verified: true, value: 'v=spf1 -all' },
-        dmarc: { present: true, verified: true, value: 'v=DMARC1; p=reject' },
+        spf: { present: true, verified: true, value: 'v=spf1 -all', lookupCount: 0, allQualifier: '-all' },
+        dmarc: { present: true, verified: true, value: 'v=DMARC1; p=reject', policy: 'reject' },
         dkim: { selectorsFound: ['default'], selectorsChecked: ['default'], present: true, verified: true },
+        mtaSts: { present: false, value: null },
+        bimi: { present: false, value: null },
+      },
+    },
+  },
+  'email-auth-audit': {
+    endpoint: '/api/dns',
+    inputs: { hostname: 'example.com' },
+    expectedBodyKeys: ['hostname'],
+    expectedOutput: ['v=spf1 -all', 'p=reject'],
+    response: {
+      success: true,
+      hostname: 'example.com',
+      timestamp: '2026-08-30T00:00:00.000Z',
+      records: {},
+      helpers: {
+        spf: { present: true, verified: true, value: 'v=spf1 -all', records: ['v=spf1 -all'], lookupCount: 0, allQualifier: '-all' },
+        dmarc: { present: true, verified: true, value: 'v=DMARC1; p=reject', policy: 'reject' },
+        dkim: { selectorsFound: ['google'], selectorsChecked: ['default', 'google'], present: true, verified: true },
+        mtaSts: { present: true, value: 'v=STSv1; id=20260101' },
+        bimi: { present: false, value: null },
       },
     },
   },
@@ -300,6 +321,45 @@ const serverFixtures: Record<string, ServerFixture> = {
           },
         },
       ],
+    },
+  },
+  'dns-propagation-check': {
+    endpoint: '/api/doh',
+    inputs: { hostname: 'example.com', type: 'A' },
+    expectedBodyKeys: ['hostname', 'type', 'includePropagation'],
+    expectedOutput: ['93.184.216.34', 'CONSISTENT'],
+    response: {
+      success: true,
+      hostname: 'example.com',
+      provider: 'Multi-resolver DoH propagation',
+      timestamp: '2026-08-30T00:00:00.000Z',
+      partial: false,
+      comparisons: [
+        {
+          type: 'A',
+          local: { values: ['93.184.216.34'], provider: 'Node.js resolver', unavailable: false },
+          doh: { status: 0, dnssecAuthenticated: true, answers: [{ data: '93.184.216.34', TTL: 120 }], unavailable: false },
+          cloudflareDoh: { status: 0, dnssecAuthenticated: true, answers: [{ data: '93.184.216.34', TTL: 120 }], unavailable: false },
+          quad9Doh: { status: 0, dnssecAuthenticated: true, answers: [{ data: '93.184.216.34', TTL: 120 }], unavailable: false },
+        },
+      ],
+    },
+  },
+  'fcrdns-check': {
+    endpoint: '/api/dns',
+    inputs: { hostname: '8.8.8.8' },
+    expectedBodyKeys: ['hostname', 'includeFcrdns'],
+    expectedOutput: ['dns.google', 'Confirmed: YES'],
+    response: {
+      success: true,
+      hostname: '8.8.8.8',
+      timestamp: '2026-08-30T00:00:00.000Z',
+      fcrdns: {
+        checkedIps: ['8.8.8.8'],
+        ptrHosts: ['dns.google'],
+        confirmed: true,
+        matches: [{ ptr: 'dns.google', forwardIps: ['8.8.8.8'], matched: true }],
+      },
     },
   },
   'whois-lookup': {
@@ -344,6 +404,29 @@ const serverFixtures: Record<string, ServerFixture> = {
       precisionDisclaimer:
         'IP geolocation is approximate and must not be treated as a precise physical location.',
       threatIntel: { configuredProviders: [], results: {} },
+    },
+  },
+  'ip-reputation-check': {
+    endpoint: '/api/enrich',
+    inputs: { indicator: '8.8.8.8', type: 'auto' },
+    expectedBodyKeys: ['indicators'],
+    expectedOutput: ['8.8.8.8', 'HARMLESS', 'VirusTotal'],
+    response: {
+      success: true,
+      configuredProviders: ['VirusTotal'],
+      requested: 1,
+      enriched: 1,
+      results: [
+        {
+          type: 'ip',
+          value: '8.8.8.8',
+          verdict: 'harmless',
+          sources: [
+            { provider: 'VirusTotal', verdict: 'harmless', detail: '0 malicious detections' },
+          ],
+        },
+      ],
+      rejected: [],
     },
   },
   'pwned-password': {

@@ -54,7 +54,7 @@ export async function POST(request: Request) {
         503,
         'ENRICHMENT_NOT_CONFIGURED',
         false,
-        'Set VIRUSTOTAL_API_KEY, ABUSEIPDB_API_KEY, or URLHAUS_AUTH_KEY to enable enrichment.'
+        'Set VIRUSTOTAL_API_KEY, ABUSEIPDB_API_KEY, URLHAUS_AUTH_KEY, OTX_API_KEY, or GREYNOISE_API_KEY to enable enrichment.'
       );
     }
 
@@ -87,9 +87,9 @@ export async function POST(request: Request) {
       });
     }
 
-    // Keyed on the batch size rather than an indicator so no value reaches a
-    // rate-limit key, which is what the counters are stored under.
-    const rate = await consumeRateLimit(request, `batch:${items.length}`, {
+    // Constant target key so varying batch sizes cannot bypass the cooldown,
+    // and no indicator value ever reaches the rate-limit keyspace.
+    const rate = await consumeRateLimit(request, 'enrich-batch', {
       endpoint: 'enrich',
       ipLimit: 12,
       targetLimit: 12,

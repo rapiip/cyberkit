@@ -2,6 +2,7 @@ import type { NextConfig } from "next";
 import { legacyRouteMappings } from "./src/lib/tools/workspaces";
 
 const nextConfig: NextConfig = {
+  poweredByHeader: false,
   /**
    * The dev server only accepts `/_next/*` requests whose Host matches the
    * hostname it was started with (`localhost` by default) and answers everything
@@ -42,12 +43,12 @@ const nextConfig: NextConfig = {
     ];
   },
   async headers() {
-    const scriptSrc =
-      process.env.NODE_ENV === "development"
-        ? "script-src 'self' 'unsafe-inline' 'unsafe-eval'"
-        : "script-src 'self' 'unsafe-inline'";
+    const isDev = process.env.NODE_ENV === "development";
+    const scriptSrc = isDev
+      ? "script-src 'self' 'unsafe-inline' 'unsafe-eval'"
+      : "script-src 'self' 'unsafe-inline'";
 
-    const csp = [
+    const cspDirectives = [
       "default-src 'self'",
       "base-uri 'self'",
       "form-action 'self'",
@@ -58,20 +59,31 @@ const nextConfig: NextConfig = {
       "style-src 'self' 'unsafe-inline'",
       scriptSrc,
       "connect-src 'self'",
-      "upgrade-insecure-requests",
-    ].join("; ");
+    ];
+    if (!isDev) {
+      cspDirectives.push("upgrade-insecure-requests");
+    }
+
+    const securityHeaders = [
+      { key: "Content-Security-Policy", value: cspDirectives.join("; ") },
+      { key: "Referrer-Policy", value: "strict-origin-when-cross-origin" },
+      { key: "Permissions-Policy", value: "camera=(), microphone=(), geolocation=(), payment=()" },
+      { key: "X-Content-Type-Options", value: "nosniff" },
+      { key: "X-Frame-Options", value: "DENY" },
+      { key: "Cross-Origin-Opener-Policy", value: "same-origin" },
+      { key: "Cross-Origin-Resource-Policy", value: "same-origin" },
+    ];
+    if (!isDev) {
+      securityHeaders.push({
+        key: "Strict-Transport-Security",
+        value: "max-age=31536000; includeSubDomains",
+      });
+    }
 
     return [
       {
         source: "/(.*)",
-        headers: [
-          { key: "Content-Security-Policy", value: csp },
-          { key: "Referrer-Policy", value: "strict-origin-when-cross-origin" },
-          { key: "Permissions-Policy", value: "camera=(), microphone=(), geolocation=(), payment=()" },
-          { key: "X-Content-Type-Options", value: "nosniff" },
-          { key: "X-Frame-Options", value: "DENY" },
-          { key: "Cross-Origin-Opener-Policy", value: "same-origin" },
-        ],
+        headers: securityHeaders,
       },
     ];
   },

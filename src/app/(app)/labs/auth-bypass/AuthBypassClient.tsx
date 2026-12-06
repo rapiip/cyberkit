@@ -12,41 +12,54 @@ export default function AuthBypassLab() {
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
   const [activeTab, setActiveTab] = useState<'interactive' | 'vulnerable' | 'secure'>('interactive');
-  const [loginStatus, setLoginStatus] = useState<'idle' | 'success' | 'failed'>('idle');
+  const [loginStatus, setLoginStatus] = useState<'idle' | 'bypassed' | 'valid' | 'failed'>('idle');
   const { completed, markComplete } = useLabProgress(LAB_ID);
+
+  type InjectionKind = 'none' | 'comment' | 'tautology';
 
   /**
    * Single source of truth for the simulated injection: the login handler, the
    * query visualizer, and the password-field disable all read from here so they
-   * can never disagree about whether a payload fired.
+   * can never disagree about whether a payload fired or why.
    */
-  const isInjectionPayload = (value: string) => {
+  const classifyInjection = (value: string): InjectionKind => {
     const normalized = value.trim().toLowerCase();
-    if (!normalized) return false;
-    return (
+    if (!normalized) return 'none';
+    if (
       normalized.includes("'--") ||
       normalized.includes("' --") ||
+      normalized.includes("'/*") ||
+      normalized.includes("'#")
+    ) {
+      return 'comment';
+    }
+    if (
       normalized.includes("' or '") ||
       normalized.includes("' or 1=1") ||
       normalized.includes("' or '1'='1")
-    );
+    ) {
+      return 'tautology';
+    }
+    return 'none';
   };
+
+  const injectionKind = classifyInjection(username);
+  const isBypassed = injectionKind !== 'none';
+  const isCommentedOut = injectionKind === 'comment';
 
   const handleLogin = (e: React.FormEvent) => {
     e.preventDefault();
-    if (isInjectionPayload(username)) {
+    if (isBypassed) {
       markComplete(LAB_ID);
-      setLoginStatus('success');
+      setLoginStatus('bypassed');
       return;
     }
     if (username === 'admin' && password === 'admin123') {
-      setLoginStatus('success');
+      setLoginStatus('valid');
       return;
     }
     setLoginStatus('failed');
   };
-
-  const isBypassed = isInjectionPayload(username);
 
   return (
     <div className="page-shell-tight max-w-5xl space-y-6">
@@ -68,8 +81,9 @@ export default function AuthBypassLab() {
       <LabCompleteBanner completed={completed} />
 
       {/* Tabs */}
-      <div className="flex gap-2 border-b border-border pb-px">
+      <div className="flex flex-wrap gap-2 border-b border-border pb-px">
         <button
+          type="button"
           onClick={() => setActiveTab('interactive')}
           className={`px-4 py-2 text-sm font-medium transition-colors border-b-2 -mb-px ${
             activeTab === 'interactive' ? 'border-[color:var(--accent-border)] text-cyber-cyan' : 'border-transparent text-muted-foreground hover:text-foreground'
@@ -78,6 +92,7 @@ export default function AuthBypassLab() {
           Interactive Simulation
         </button>
         <button
+          type="button"
           onClick={() => setActiveTab('vulnerable')}
           className={`px-4 py-2 text-sm font-medium transition-colors border-b-2 -mb-px ${
             activeTab === 'vulnerable' ? 'border-cyber-red text-cyber-red' : 'border-transparent text-muted-foreground hover:text-foreground'
@@ -86,6 +101,7 @@ export default function AuthBypassLab() {
           Vulnerable Source Code
         </button>
         <button
+          type="button"
           onClick={() => setActiveTab('secure')}
           className={`px-4 py-2 text-sm font-medium transition-colors border-b-2 -mb-px ${
             activeTab === 'secure' ? 'border-status-pass text-status-pass' : 'border-transparent text-muted-foreground hover:text-foreground'
@@ -125,8 +141,8 @@ export default function AuthBypassLab() {
                   onChange={(e) => setPassword(e.target.value)}
                   placeholder="Enter password..."
                   className="input-cyber px-4 py-2.5 text-sm font-mono"
-                  disabled={isBypassed}
-                  aria-disabled={isBypassed}
+                  disabled={isCommentedOut}
+                  aria-disabled={isCommentedOut}
                 />
               </div>
 
@@ -138,14 +154,30 @@ export default function AuthBypassLab() {
               </button>
             </form>
 
-            {/* Hint alert */}
-            <div className="p-3 bg-surface border border-border rounded-lg space-y-1">
+            {/* Sample training payloads */}
+            <div className="p-3 bg-surface border border-border rounded-lg space-y-2">
               <span className="text-xs font-semibold text-cyber-cyan flex items-center gap-1.5">
-                💡 Target Challenge Payload
+                Training Payloads
               </span>
               <p className="text-xs text-muted-foreground">
-                This local simulator shows why string-concatenated queries are unsafe. Observe how the generated SQL changes, then review the prepared-statement fix below.
+                Try injecting SQL comment truncation or a boolean tautology in the username field to see how the backend query changes.
               </p>
+              <div className="flex flex-wrap gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => { setUsername("admin' --"); setPassword(''); setLoginStatus('idle'); }}
+                  className="rounded-md border border-border bg-[color:var(--panel-subtle)] px-2 py-1 font-mono text-xs text-muted-foreground hover:border-border-bright hover:text-foreground"
+                >
+                  admin&apos; --
+                </button>
+                <button
+                  type="button"
+                  onClick={() => { setUsername("' OR '1'='1"); setPassword(''); setLoginStatus('idle'); }}
+                  className="rounded-md border border-border bg-[color:var(--panel-subtle)] px-2 py-1 font-mono text-xs text-muted-foreground hover:border-border-bright hover:text-foreground"
+                >
+                  &apos; OR &apos;1&apos;=&apos;1
+                </button>
+              </div>
             </div>
           </div>
 
@@ -156,8 +188,8 @@ export default function AuthBypassLab() {
               
               <div className="p-4 bg-background border border-border rounded-lg font-mono text-sm leading-relaxed overflow-x-auto text-muted-foreground">
                 <span className="text-cyber-purple">SELECT</span> * <span className="text-cyber-purple">FROM</span> users <span className="text-cyber-purple">WHERE</span> username = 
-                <span className="text-status-pass"> &apos;{username || 'INPUT_USERNAME'}&apos;</span> 
-                {isBypassed ? (
+                <span className={isBypassed ? 'text-status-fail font-semibold' : 'text-status-pass'}> &apos;{username || 'INPUT_USERNAME'}&apos;</span> 
+                {isCommentedOut ? (
                   <span className="text-muted-foreground line-through"> AND password = &apos;{password || 'INPUT_PASSWORD'}&apos;</span>
                 ) : (
                   <> <span className="text-cyber-purple">AND</span> password = <span className="text-status-pass">&apos;{password || 'INPUT_PASSWORD'}&apos;</span></>
@@ -165,11 +197,20 @@ export default function AuthBypassLab() {
                 <span className="text-cyber-purple">;</span>
               </div>
 
-              {isBypassed && (
+              {isCommentedOut && (
                 <div className="flex gap-2 rounded-xl border border-[color:var(--accent-border)] bg-[color:var(--accent-soft)] p-3 text-xs text-cyber-cyan">
                   <AlertCircle size={16} className="shrink-0 mt-0.5" />
                   <div>
-                    <strong>Injection Triggered:</strong> The single quote closed the string parameter early, and the double dash (<code className="font-bold">--</code>) commented out the remaining password matching logic!
+                    <strong>Comment Truncation Detected:</strong> The single quote closed the string literal early, and the SQL comment token commented out the remaining <code className="font-mono">AND password = ...</code> clause.
+                  </div>
+                </div>
+              )}
+
+              {injectionKind === 'tautology' && (
+                <div className="flex gap-2 rounded-xl border border-status-warn/30 bg-status-warn/10 p-3 text-xs text-cyber-amber">
+                  <AlertCircle size={16} className="shrink-0 mt-0.5" />
+                  <div>
+                    <strong>Boolean Tautology Detected:</strong> The injected <code className="font-mono">OR</code> condition alters the <code className="font-mono">WHERE</code> clause so the query can evaluate to true without matching the password (note: in SQL <code className="font-mono">AND</code> has higher precedence than <code className="font-mono">OR</code>, so pairing with <code className="font-mono">--</code> guarantees full truncation).
                   </div>
                 </div>
               )}
@@ -177,18 +218,28 @@ export default function AuthBypassLab() {
 
             {/* Login result status */}
             <div>
-              {loginStatus === 'success' ? (
-                <motion.div initial={{ scale: 0.95, opacity: 0 }} animate={{ scale: 1, opacity: 1 }} className="p-4 bg-status-pass/10 border border-status-pass/20 text-status-pass rounded-lg flex items-start gap-3">
+              {loginStatus === 'bypassed' ? (
+                <motion.div initial={{ scale: 0.95, opacity: 0 }} animate={{ scale: 1, opacity: 1 }} className="p-4 bg-status-pass/10 border border-status-pass/20 text-status-pass rounded-lg flex items-start gap-3" role="status" aria-live="polite">
                   <CheckCircle size={20} className="shrink-0 mt-0.5" />
                   <div>
-                    <strong className="text-sm font-semibold">LOGIN SUCCESSFUL!</strong>
+                    <strong className="text-sm font-semibold">AUTHENTICATION BYPASSED!</strong>
                     <p className="text-xs text-muted-foreground mt-1">
-                      You bypassed the password check and logged in as the Administrator! In a real application, the SQL engine processed this query and returned the first matched record without evaluating the password segment.
+                      You bypassed the password check via SQL injection and logged in as the Administrator. Review the Secure Code Fix tab to see how prepared statements prevent input from altering SQL syntax.
+                    </p>
+                  </div>
+                </motion.div>
+              ) : loginStatus === 'valid' ? (
+                <motion.div initial={{ scale: 0.95, opacity: 0 }} animate={{ scale: 1, opacity: 1 }} className="p-4 bg-[color:var(--accent-soft)] border border-[color:var(--accent-border)] text-cyber-cyan rounded-lg flex items-start gap-3" role="status" aria-live="polite">
+                  <CheckCircle size={20} className="shrink-0 mt-0.5" />
+                  <div>
+                    <strong className="text-sm font-semibold">Authenticated with Valid Credentials</strong>
+                    <p className="text-xs text-muted-foreground mt-1">
+                      Standard login succeeded with the matching username and password. To complete the lab, try bypassing authentication without knowing the password (for example, <code className="font-mono">admin&apos; --</code>).
                     </p>
                   </div>
                 </motion.div>
               ) : loginStatus === 'failed' ? (
-                <motion.div initial={{ scale: 0.95, opacity: 0 }} animate={{ scale: 1, opacity: 1 }} className="p-4 bg-status-fail/10 border border-status-fail/20 text-status-fail rounded-lg flex items-start gap-3">
+                <motion.div initial={{ scale: 0.95, opacity: 0 }} animate={{ scale: 1, opacity: 1 }} className="p-4 bg-status-fail/10 border border-status-fail/20 text-status-fail rounded-lg flex items-start gap-3" role="status" aria-live="polite">
                   <AlertCircle size={20} className="shrink-0 mt-0.5" />
                   <div>
                     <strong className="text-sm font-semibold">LOGIN FAILED!</strong>

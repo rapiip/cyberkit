@@ -1,15 +1,35 @@
 'use client';
 
-import { useEffect, useState, useSyncExternalStore } from 'react';
+import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { motion } from 'framer-motion';
-import { Settings, Trash2, Download, Upload, Info, Cloud, CloudDownload, CloudUpload, Eye, EyeOff } from 'lucide-react';
+import {
+  Check,
+  Cloud,
+  CloudDownload,
+  CloudUpload,
+  Copy,
+  Download,
+  Eye,
+  EyeOff,
+  Info,
+  Monitor,
+  Moon,
+  Settings,
+  Sun,
+  Trash2,
+  Upload,
+} from 'lucide-react';
 import {
   importCyberKitData,
-  useHistoryStore,
   useFavoritesStore,
+  useHistoryStore,
   useReportsStore,
   validateImportedCyberKitData,
 } from '@/lib/store';
+import { useLabProgressStore } from '@/lib/store/labs';
+import { useTriageStore } from '@/lib/triage';
+import { useWatchlistStore } from '@/lib/watchlist/store';
+import { invalidatePipelineRecipes } from '@/lib/store/pipeline-recipes';
 import { formatDateTime } from '@/lib/utils/datetime';
 import {
   decryptSyncData,
@@ -23,6 +43,13 @@ import {
   subscribeLastSyncedAt,
   writeLastSyncedAt,
 } from '@/lib/store/last-synced';
+import {
+  getServerThemePreferenceSnapshot,
+  readThemePreference,
+  saveThemePreference,
+  subscribeThemePreference,
+  type ThemePreference,
+} from '@/components/ThemeProvider';
 
 const SYNC_WRITE_TOKEN_STORAGE_PREFIX = 'cyberkit:syncWriteToken:v1:';
 
@@ -45,21 +72,32 @@ function createWriteToken() {
   return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/g, '');
 }
 
+type DangerAction = 'history' | 'favorites' | 'reports' | 'triage' | 'watchlist' | 'labs' | 'recipes' | null;
+
 export default function SettingsPage() {
+  const theme = useSyncExternalStore(
+    subscribeThemePreference,
+    readThemePreference,
+    getServerThemePreferenceSnapshot
+  );
   const [syncId, setSyncId] = useState('');
   const [syncPassphrase, setSyncPassphrase] = useState('');
   const [syncWriteToken, setSyncWriteToken] = useState('');
   const [showPassphrase, setShowPassphrase] = useState(false);
   const [showWriteToken, setShowWriteToken] = useState(false);
+  const [copiedWriteToken, setCopiedWriteToken] = useState(false);
   const [syncStatus, setSyncStatus] = useState('');
   const [syncAction, setSyncAction] = useState<'push' | 'pull' | null>(null);
   const [importStatus, setImportStatus] = useState('');
-  const [dangerAction, setDangerAction] = useState<'history' | 'favorites' | 'reports' | null>(null);
+  const [dangerAction, setDangerAction] = useState<DangerAction>(null);
+  const fileInputRef = useRef<HTMLInputElement>(null);
+
   const lastSyncedAt = useSyncExternalStore(
     subscribeLastSyncedAt,
     getLastSyncedAtSnapshot,
     getServerLastSyncedAtSnapshot,
-  );  const historyEntries = useHistoryStore((state) => state.entries);
+  );
+  const historyEntries = useHistoryStore((state) => state.entries);
   const loadHistory = useHistoryStore((state) => state.loadFromStorage);
   const clearHistory = useHistoryStore((state) => state.clearHistory);
   const favoriteTools = useFavoritesStore((state) => state.favorites);
@@ -68,18 +106,32 @@ export default function SettingsPage() {
   const savedReports = useReportsStore((state) => state.reports);
   const loadReports = useReportsStore((state) => state.loadFromStorage);
   const clearReports = useReportsStore((state) => state.clearReports);
+  const triageRecords = useTriageStore((state) => state.records);
+  const loadTriage = useTriageStore((state) => state.loadFromStorage);
+  const clearTriage = useTriageStore((state) => state.clearAll);
+  const completedLabs = useLabProgressStore((state) => state.completed);
+  const loadLabs = useLabProgressStore((state) => state.loadFromStorage);
+  const resetLabs = useLabProgressStore((state) => state.resetProgress);
+  const watchTargets = useWatchlistStore((state) => state.state.targets);
+  const loadWatchlist = useWatchlistStore((state) => state.load);
+  const clearWatchlistLocal = useWatchlistStore((state) => state.clearAllLocal);
 
   useEffect(() => {
     loadHistory();
     loadFavorites();
     loadReports();
-  }, [loadFavorites, loadHistory, loadReports]);
+    loadTriage();
+    loadLabs();
+    void loadWatchlist();
+  }, [loadFavorites, loadHistory, loadLabs, loadReports, loadTriage, loadWatchlist]);
 
   const syncing = syncAction !== null;
 
+  const handleThemeChange = (next: ThemePreference) => {
+    saveThemePreference(next);
+  };
+
   const rememberLastSyncedAt = (value: string) => {
-    // The store keeps the value in memory when persistent storage is unavailable,
-    // so the in-page state stays accurate either way.
     writeLastSyncedAt(value);
   };
 
@@ -93,6 +145,14 @@ export default function SettingsPage() {
     }
   };
 
+  const buildExportData = () => ({
+    version: 1,
+    history: historyEntries,
+    favorites: favoriteTools,
+    reports: savedReports,
+    exportedAt: new Date().toISOString(),
+  } as const);
+
   const exportData = () => {
     try {
       downloadJsonFile(`cyberkit-data-${new Date().toISOString().split('T')[0]}.json`, buildExportData());
@@ -102,35 +162,33 @@ export default function SettingsPage() {
     }
   };
 
-  const buildExportData = () => ({
-      version: 1,
-      history: historyEntries,
-      favorites: favoriteTools,
-      reports: savedReports,
-      exportedAt: new Date().toISOString(),
-    } as const);
-
-  const importData = () => {
+  const handleImportFileChange = async (event: React.ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0];
+    event.target.value = '';
+    if (!file) return;
     setImportStatus('');
-    const input = document.createElement('input');
-    input.type = 'file';
-    input.accept = '.json';
-    input.onchange = async (e) => {
-      const file = (e.target as HTMLInputElement).files?.[0];
-      if (!file) return;
-      try {
-        const text = await file.text();
-        const data = validateImportedCyberKitData(JSON.parse(text));
-        importCyberKitData(data);
-        loadHistory();
-        loadFavorites();
-        loadReports();
-        setImportStatus(`Imported ${data.history.length} history entries, ${data.favorites.length} favorites, and ${data.reports.length} reports.`);
-      } catch (error) {
-        setImportStatus(error instanceof Error ? error.message : 'Invalid file format');
-      }
-    };
-    input.click();
+    try {
+      const text = await file.text();
+      const data = validateImportedCyberKitData(JSON.parse(text));
+      importCyberKitData(data);
+      loadHistory();
+      loadFavorites();
+      loadReports();
+      setImportStatus(`Imported ${data.history.length} history entries, ${data.favorites.length} favorites, and ${data.reports.length} reports.`);
+    } catch (error) {
+      setImportStatus(error instanceof Error ? error.message : 'Invalid file format');
+    }
+  };
+
+  const copyWriteToken = async () => {
+    if (!syncWriteToken) return;
+    try {
+      await navigator.clipboard.writeText(syncWriteToken);
+      setCopiedWriteToken(true);
+      window.setTimeout(() => setCopiedWriteToken(false), 1800);
+    } catch {
+      setSyncStatus('Clipboard access blocked. Reveal and copy the write key manually.');
+    }
   };
 
   const pushCloudSync = async () => {
@@ -208,18 +266,58 @@ export default function SettingsPage() {
     }
   };
 
+  const clearRecipes = () => {
+    try {
+      for (const key of Object.keys(localStorage)) {
+        if (key.startsWith('cyberkit:pipeline-recipes:')) {
+          localStorage.removeItem(key);
+        }
+      }
+      invalidatePipelineRecipes();
+    } catch {
+      // Ignore storage errors.
+    }
+  };
+
+  const triageCount = Object.keys(triageRecords).length;
+
   return (
     <div className="page-shell-tight max-w-3xl space-y-6">
       <motion.div initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }}>
-        <h1 className="text-2xl font-bold flex items-center gap-2"><Settings size={24} className="text-cyber-cyan" /> Settings</h1>
+        <h1 className="text-2xl font-bold flex items-center gap-2"><Settings size={24} className="text-cyber-cyan" aria-hidden="true" /> Settings</h1>
         <p className="mt-1 max-w-2xl text-sm text-muted-foreground">
-          Manage local data, encrypted sync behavior, and destructive actions from one quieter control surface.
+          Manage appearance, local data, encrypted sync behavior, and destructive actions from one control surface.
         </p>
       </motion.div>
 
       <div className="glass-card p-5 space-y-4">
-        <h2 className="font-semibold text-sm flex items-center gap-2"><Info size={14} /> Data Summary</h2>
-        <div className="grid grid-cols-1 gap-4 text-center sm:grid-cols-3">
+        <div>
+          <h2 className="font-semibold text-sm">Appearance</h2>
+          <p className="mt-1 text-xs text-muted-foreground">Switch between Dark, Light, or your operating system theme.</p>
+        </div>
+        <div className="tab-bar inline-flex" role="radiogroup" aria-label="Color theme">
+          {([
+            { id: 'dark', label: 'Dark', icon: Moon },
+            { id: 'light', label: 'Light', icon: Sun },
+            { id: 'system', label: 'System', icon: Monitor },
+          ] as const).map(({ id, label, icon: Icon }) => (
+            <button
+              key={id}
+              type="button"
+              role="radio"
+              aria-checked={theme === id}
+              onClick={() => handleThemeChange(id)}
+              className={`tab-item inline-flex items-center gap-2 ${theme === id ? 'active' : ''}`}
+            >
+              <Icon size={14} aria-hidden="true" /> {label}
+            </button>
+          ))}
+        </div>
+      </div>
+
+      <div className="glass-card p-5 space-y-4">
+        <h2 className="font-semibold text-sm flex items-center gap-2"><Info size={14} aria-hidden="true" /> Data Summary</h2>
+        <div className="grid grid-cols-2 gap-3 text-center sm:grid-cols-3">
           <div className="rounded-xl border border-border/70 bg-[color:var(--panel-subtle)] p-3">
             <div className="text-lg font-bold">{historyEntries.length}</div>
             <div className="text-xs text-muted-foreground">History Entries</div>
@@ -232,21 +330,42 @@ export default function SettingsPage() {
             <div className="text-lg font-bold">{savedReports.length}</div>
             <div className="text-xs text-muted-foreground">Saved Reports</div>
           </div>
+          <div className="rounded-xl border border-border/70 bg-[color:var(--panel-subtle)] p-3">
+            <div className="text-lg font-bold">{watchTargets.length}</div>
+            <div className="text-xs text-muted-foreground">Watchlist Targets</div>
+          </div>
+          <div className="rounded-xl border border-border/70 bg-[color:var(--panel-subtle)] p-3">
+            <div className="text-lg font-bold">{triageCount}</div>
+            <div className="text-xs text-muted-foreground">Triaged Findings</div>
+          </div>
+          <div className="rounded-xl border border-border/70 bg-[color:var(--panel-subtle)] p-3">
+            <div className="text-lg font-bold">{completedLabs.length}</div>
+            <div className="text-xs text-muted-foreground">Labs Completed</div>
+          </div>
         </div>
       </div>
 
       <div className="glass-card p-5 space-y-4">
         <h2 className="font-semibold text-sm">Data Management</h2>
+        <input
+          ref={fileInputRef}
+          type="file"
+          accept=".json"
+          tabIndex={-1}
+          onChange={(event) => void handleImportFileChange(event)}
+          className="sr-only"
+          aria-label="Import CyberKit JSON export"
+        />
         <div className="flex flex-wrap gap-3">
-          <button onClick={exportData} className="btn-cyber btn-secondary flex-1"><Download size={14} /> Export All Data</button>
-          <button onClick={importData} className="btn-cyber btn-secondary flex-1"><Upload size={14} /> Import Data</button>
+          <button type="button" onClick={exportData} className="btn-cyber btn-secondary flex-1"><Download size={14} aria-hidden="true" /> Export All Data</button>
+          <button type="button" onClick={() => fileInputRef.current?.click()} className="btn-cyber btn-secondary flex-1"><Upload size={14} aria-hidden="true" /> Import Data</button>
         </div>
-        {importStatus && <p className="text-sm text-muted-foreground">{importStatus}</p>}
+        {importStatus && <p role="status" className="text-sm text-muted-foreground">{importStatus}</p>}
       </div>
 
       {/* Cloud Sync */}
       <div className="glass-card p-5 space-y-4">
-        <h2 className="font-semibold text-sm flex items-center gap-2"><Cloud size={14} /> Cloud Sync</h2>
+        <h2 className="font-semibold text-sm flex items-center gap-2"><Cloud size={14} aria-hidden="true" /> Cloud Sync</h2>
         <label className="block text-xs text-muted-foreground" htmlFor="cloud-sync-id">Sync ID</label>
         <input
           id="cloud-sync-id"
@@ -283,64 +402,78 @@ export default function SettingsPage() {
             aria-label={showPassphrase ? 'Hide passphrase' : 'Show passphrase'}
             aria-pressed={showPassphrase}
           >
-            {showPassphrase ? <EyeOff size={16} /> : <Eye size={16} />}
+            {showPassphrase ? <EyeOff size={16} aria-hidden="true" /> : <Eye size={16} aria-hidden="true" />}
           </button>
         </div>
         <label className="block text-xs text-muted-foreground" htmlFor="cloud-sync-write-token">
           Backup write key (required to replace an existing backup)
         </label>
-        <div className="relative">
-          <input
-            id="cloud-sync-write-token"
-            value={syncWriteToken}
-            onChange={(event) => setSyncWriteToken(event.target.value)}
-            className="input-cyber pr-11 font-mono text-sm"
-            type={showWriteToken ? 'text' : 'password'}
-            placeholder="Created on first push; paste here on another device"
-            maxLength={43}
-            autoComplete="off"
-            spellCheck={false}
-          />
-          <button
-            type="button"
-            onClick={() => setShowWriteToken((value) => !value)}
-            className="absolute right-3 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground"
-            aria-label={showWriteToken ? 'Hide backup write key' : 'Show backup write key'}
-            aria-pressed={showWriteToken}
-          >
-            {showWriteToken ? <EyeOff size={16} /> : <Eye size={16} />}
-          </button>
+        <div className="flex gap-2">
+          <div className="relative flex-1">
+            <input
+              id="cloud-sync-write-token"
+              value={syncWriteToken}
+              onChange={(event) => setSyncWriteToken(event.target.value)}
+              className="input-cyber pr-11 font-mono text-sm"
+              type={showWriteToken ? 'text' : 'password'}
+              placeholder="Created on first push; paste here on another device"
+              maxLength={43}
+              autoComplete="off"
+              spellCheck={false}
+            />
+            <button
+              type="button"
+              onClick={() => setShowWriteToken((value) => !value)}
+              className="absolute right-3 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground"
+              aria-label={showWriteToken ? 'Hide backup write key' : 'Show backup write key'}
+              aria-pressed={showWriteToken}
+            >
+              {showWriteToken ? <EyeOff size={16} aria-hidden="true" /> : <Eye size={16} aria-hidden="true" />}
+            </button>
+          </div>
+          {syncWriteToken && (
+            <button
+              type="button"
+              onClick={() => void copyWriteToken()}
+              className="btn-cyber btn-secondary btn-sm shrink-0"
+              aria-label="Copy backup write key"
+            >
+              {copiedWriteToken ? <Check size={14} className="text-cyber-green" aria-hidden="true" /> : <Copy size={14} aria-hidden="true" />}
+              {copiedWriteToken ? 'Copied' : 'Copy'}
+            </button>
+          )}
         </div>
         <div className="rounded-xl border border-[color:var(--accent-border)] bg-[color:var(--accent-soft)] p-3 text-xs leading-5 text-muted-foreground">
           Your browser encrypts exports with AES-256-GCM. The key is derived locally with
           PBKDF2-SHA-256 and a random salt. The server receives the Sync ID, encrypted envelope,
           and a random write key when an existing backup is updated. Only a hash of that write
-          key is stored. The passphrase and plaintext are never sent or stored. Integrity is
-          validated during restore, wrong-passphrase failures are explicit, and backups expire
-          automatically.
+          key is stored. The passphrase and plaintext are never sent or stored, and backups expire
+          automatically after 30 days.
         </div>
         <div className="flex flex-wrap gap-3">
           <button
-            onClick={pushCloudSync}
+            type="button"
+            onClick={() => void pushCloudSync()}
             disabled={syncing || syncId.trim().length < 8 || syncPassphrase.length < 16}
             className="btn-cyber btn-secondary flex-1 disabled:opacity-50"
           >
             {syncAction === 'push' ? (
-              <span className="w-3.5 h-3.5 border-2 border-current border-t-transparent rounded-full animate-spin" />
+              <span className="w-3.5 h-3.5 border-2 border-current border-t-transparent rounded-full animate-spin" aria-hidden="true" />
             ) : (
-              <CloudUpload size={14} />
+              <CloudUpload size={14} aria-hidden="true" />
             )}
             {syncAction === 'push' ? 'Pushing...' : 'Push Backup'}
           </button>
           <button
-            onClick={pullCloudSync}
+            type="button"
+            onClick={() => void pullCloudSync()}
             disabled={syncing || syncId.trim().length < 8 || syncPassphrase.length < 16}
             className="btn-cyber btn-secondary flex-1 disabled:opacity-50"
           >
             {syncAction === 'pull' ? (
-              <span className="w-3.5 h-3.5 border-2 border-current border-t-transparent rounded-full animate-spin" />
+              <span className="w-3.5 h-3.5 border-2 border-current border-t-transparent rounded-full animate-spin" aria-hidden="true" />
             ) : (
-              <CloudDownload size={14} />
+              <CloudDownload size={14} aria-hidden="true" />
             )}
             {syncAction === 'pull' ? 'Pulling...' : 'Pull Restore'}
           </button>
@@ -348,55 +481,120 @@ export default function SettingsPage() {
         <p className="text-xs text-muted-foreground">
           Last synced at: {lastSyncedAt ? formatDateTime(lastSyncedAt) : 'Never'}
         </p>
-        {syncStatus && <p className="rounded-xl border border-border/70 bg-[color:var(--panel-subtle)] px-3 py-2 text-xs text-muted-foreground">{syncStatus}</p>}
+        {syncStatus && <p role="status" className="rounded-xl border border-border/70 bg-[color:var(--panel-subtle)] px-3 py-2 text-xs text-muted-foreground">{syncStatus}</p>}
       </div>
 
       <div className="glass-card space-y-4 border-status-fail/20 p-5">
         <h2 className="font-semibold text-sm text-cyber-red">Danger Zone</h2>
-        <div className="space-y-3">
-          <button onClick={() => {
-            if (dangerAction === 'history') {
-              clearHistory();
-              setDangerAction(null);
-              return;
-            }
-            setDangerAction('history');
-          }} className="btn-cyber btn-danger w-full text-sm">
-            <Trash2 size={14} /> {dangerAction === 'history' ? 'Confirm clear history' : `Clear Scan History (${historyEntries.length} entries)`}
+        <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+          <button
+            type="button"
+            onClick={() => {
+              if (dangerAction === 'history') {
+                clearHistory();
+                setDangerAction(null);
+                return;
+              }
+              setDangerAction('history');
+            }}
+            className="btn-cyber btn-danger text-sm"
+          >
+            <Trash2 size={14} aria-hidden="true" /> {dangerAction === 'history' ? 'Confirm clear history' : `Clear History (${historyEntries.length})`}
           </button>
-          <button onClick={() => {
-            if (dangerAction === 'favorites') {
-              favoriteTools.forEach((favorite) => toggleFavorite(favorite));
-              setDangerAction(null);
-              return;
-            }
-            setDangerAction('favorites');
-          }} className="btn-cyber btn-danger w-full text-sm">
-            <Trash2 size={14} /> {dangerAction === 'favorites' ? 'Confirm clear favorites' : `Clear Favorites (${favoriteTools.length} items)`}
+          <button
+            type="button"
+            onClick={() => {
+              if (dangerAction === 'favorites') {
+                favoriteTools.forEach((favorite) => toggleFavorite(favorite));
+                setDangerAction(null);
+                return;
+              }
+              setDangerAction('favorites');
+            }}
+            className="btn-cyber btn-danger text-sm"
+          >
+            <Trash2 size={14} aria-hidden="true" /> {dangerAction === 'favorites' ? 'Confirm clear favorites' : `Clear Favorites (${favoriteTools.length})`}
           </button>
-          <button onClick={() => {
-            if (dangerAction === 'reports') {
-              clearReports();
-              setDangerAction(null);
-              return;
-            }
-            setDangerAction('reports');
-          }} className="btn-cyber btn-danger w-full text-sm">
-            <Trash2 size={14} /> {dangerAction === 'reports' ? 'Confirm clear reports' : `Clear All Reports (${savedReports.length} reports)`}
+          <button
+            type="button"
+            onClick={() => {
+              if (dangerAction === 'reports') {
+                clearReports();
+                setDangerAction(null);
+                return;
+              }
+              setDangerAction('reports');
+            }}
+            className="btn-cyber btn-danger text-sm"
+          >
+            <Trash2 size={14} aria-hidden="true" /> {dangerAction === 'reports' ? 'Confirm clear reports' : `Clear Reports (${savedReports.length})`}
           </button>
-          {dangerAction && (
-            <button onClick={() => setDangerAction(null)} className="btn-cyber btn-ghost w-full text-sm">
-              Cancel destructive action
-            </button>
-          )}
+          <button
+            type="button"
+            onClick={() => {
+              if (dangerAction === 'triage') {
+                clearTriage();
+                setDangerAction(null);
+                return;
+              }
+              setDangerAction('triage');
+            }}
+            className="btn-cyber btn-danger text-sm"
+          >
+            <Trash2 size={14} aria-hidden="true" /> {dangerAction === 'triage' ? 'Confirm clear triage' : `Clear Triage (${triageCount})`}
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              if (dangerAction === 'watchlist') {
+                clearWatchlistLocal();
+                setDangerAction(null);
+                return;
+              }
+              setDangerAction('watchlist');
+            }}
+            className="btn-cyber btn-danger text-sm"
+          >
+            <Trash2 size={14} aria-hidden="true" /> {dangerAction === 'watchlist' ? 'Confirm clear watchlist' : `Clear Local Watchlist (${watchTargets.length})`}
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              if (dangerAction === 'labs') {
+                resetLabs();
+                setDangerAction(null);
+                return;
+              }
+              setDangerAction('labs');
+            }}
+            className="btn-cyber btn-danger text-sm"
+          >
+            <Trash2 size={14} aria-hidden="true" /> {dangerAction === 'labs' ? 'Confirm reset labs' : `Reset Lab Progress (${completedLabs.length})`}
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              if (dangerAction === 'recipes') {
+                clearRecipes();
+                setDangerAction(null);
+                return;
+              }
+              setDangerAction('recipes');
+            }}
+            className="btn-cyber btn-danger text-sm sm:col-span-2"
+          >
+            <Trash2 size={14} aria-hidden="true" /> {dangerAction === 'recipes' ? 'Confirm clear saved recipes' : 'Clear Saved Pipeline Recipes'}
+          </button>
         </div>
+        {dangerAction && (
+          <button type="button" onClick={() => setDangerAction(null)} className="btn-cyber btn-ghost w-full text-sm">
+            Cancel destructive action
+          </button>
+        )}
       </div>
 
       <div className="text-center text-xs text-muted-foreground py-4">
-        History, favorites, and saved reports are stored locally in your browser. Password and JWT
-        panels never write inputs or results to history, reports, analytics, or localStorage. Pwned
-        Password sends only a five-character SHA-1 prefix. Cloud Sync sends only a versioned,
-        encrypted envelope and the key needed to authorize backup updates.
+        History, favorites, triage decisions, lab progress, and saved reports are stored locally in your browser. Password, HMAC, random-string, file-triage, secret-scanner, and JWT panels never write inputs or results to history, reports, analytics, or localStorage.
       </div>
     </div>
   );

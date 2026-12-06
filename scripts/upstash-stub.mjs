@@ -205,11 +205,30 @@ function commandIncr(store, key, delta) {
 }
 
 function commandExpire(store, args, milliseconds) {
-  if (args.length !== 2) throw wrongArgs(milliseconds ? 'pexpire' : 'expire');
-  const [key, raw] = args;
+  if (args.length < 2 || args.length > 3) throw wrongArgs(milliseconds ? 'pexpire' : 'expire');
+  const [key, raw, rawFlag] = args;
   const amount = positiveInteger(raw, 'expire time');
-  if (store.read(key) === null) return 0;
-  store.write(key, store.read(key), Date.now() + (milliseconds ? amount : amount * 1000));
+  const existingValue = store.read(key);
+  if (existingValue === null) return 0;
+
+  const currentExpiresAt = store.expiresAt(key);
+  const nextExpiresAt = Date.now() + (milliseconds ? amount : amount * 1000);
+  if (rawFlag !== undefined) {
+    const flag = rawFlag.toUpperCase();
+    if (flag === 'NX') {
+      if (currentExpiresAt !== null) return 0;
+    } else if (flag === 'XX') {
+      if (currentExpiresAt === null) return 0;
+    } else if (flag === 'GT') {
+      if (currentExpiresAt === null || nextExpiresAt <= currentExpiresAt) return 0;
+    } else if (flag === 'LT') {
+      if (currentExpiresAt !== null && nextExpiresAt >= currentExpiresAt) return 0;
+    } else {
+      throw new Error(`ERR Unsupported option ${rawFlag}`);
+    }
+  }
+
+  store.write(key, existingValue, nextExpiresAt);
   return 1;
 }
 

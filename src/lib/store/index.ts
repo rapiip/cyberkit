@@ -90,37 +90,38 @@ function parseArrayFromStorage<T>(
   key: string,
   validator: (value: unknown) => value is T,
   legacyKey?: string
-) {
-  if (typeof window === 'undefined') return [];
+): { items: T[]; changed: boolean; existed: boolean } {
+  if (typeof window === 'undefined') return { items: [], changed: false, existed: false };
 
-  const read = (storageKey: string) => {
+  const read = (storageKey: string): { items: T[]; dropped: boolean } | null => {
     const stored = localStorage.getItem(storageKey);
     if (!stored) return null;
-    const parsed = JSON.parse(stored);
-    if (!Array.isArray(parsed) || !parsed.every(validator)) {
+    const parsed: unknown = JSON.parse(stored);
+    if (!Array.isArray(parsed)) {
       throw new Error(`Invalid data in ${storageKey}`);
     }
-    return parsed;
+    const valid = parsed.filter(validator);
+    return { items: valid, dropped: valid.length !== parsed.length };
   };
 
   try {
     const current = read(key);
-    if (current) return current;
+    if (current) return { items: current.items, changed: current.dropped, existed: true };
   } catch {
     removeStored(key);
   }
 
-  if (!legacyKey) return [];
+  if (!legacyKey) return { items: [], changed: false, existed: false };
 
   try {
     const legacy = read(legacyKey);
-    if (!legacy) return [];
-    writeStoredJson(key, legacy);
+    if (!legacy) return { items: [], changed: false, existed: false };
+    writeStoredJson(key, legacy.items);
     removeStored(legacyKey);
-    return legacy;
+    return { items: legacy.items, changed: false, existed: true };
   } catch {
     removeStored(legacyKey);
-    return [];
+    return { items: [], changed: false, existed: false };
   }
 }
 
@@ -154,13 +155,14 @@ export function importCyberKitData(data: CyberKitExportData) {
   if (typeof window === 'undefined') return;
   writeStoredJson(STORAGE_KEYS.history, filterPrivateHistory(data.history));
   writeStoredJson(STORAGE_KEYS.favorites, data.favorites);
-  writeStoredJson(STORAGE_KEYS.reports, data.reports);
+  writeStoredJson(STORAGE_KEYS.reports, filterPrivateReports(data.reports));
 }
 
 // ══════════ History Store ══════════
 
 interface HistoryStore {
   entries: ScanHistoryEntry[];
+  hydrated: boolean;
   addEntry: (entry: Omit<ScanHistoryEntry, 'id' | 'createdAt'>) => void;
   removeEntry: (id: string) => void;
   clearHistory: () => void;
@@ -169,34 +171,38 @@ interface HistoryStore {
 
 export const useHistoryStore = create<HistoryStore>((set, get) => ({
   entries: [],
+  hydrated: false,
   addEntry: (entry) => {
     if (isPersistenceRestrictedTool(entry.toolId)) return;
+    if (!get().hydrated) get().loadFromStorage();
     const newEntry: ScanHistoryEntry = {
       ...entry,
       id: crypto.randomUUID(),
       createdAt: new Date().toISOString(),
     };
     const entries = [newEntry, ...get().entries].slice(0, 200);
-    set({ entries });
+    set({ entries, hydrated: true });
     writeStoredJson(STORAGE_KEYS.history, entries);
   },
   removeEntry: (id) => {
+    if (!get().hydrated) get().loadFromStorage();
     const entries = get().entries.filter((e) => e.id !== id);
-    set({ entries });
+    set({ entries, hydrated: true });
     writeStoredJson(STORAGE_KEYS.history, entries);
   },
   clearHistory: () => {
-    set({ entries: [] });
+    set({ entries: [], hydrated: true });
     removeStored(STORAGE_KEYS.history);
     removeStored(STORAGE_KEYS.historyLegacy);
   },
   loadFromStorage: () => {
     if (typeof window === 'undefined') return;
-    const entries = filterPrivateHistory(
-      parseArrayFromStorage(STORAGE_KEYS.history, isScanHistoryEntry, STORAGE_KEYS.historyLegacy)
-    );
-    writeStoredJson(STORAGE_KEYS.history, entries);
-    set({ entries });
+    const raw = parseArrayFromStorage(STORAGE_KEYS.history, isScanHistoryEntry, STORAGE_KEYS.historyLegacy);
+    const entries = filterPrivateHistory(raw.items);
+    if (raw.existed && (raw.changed || entries.length !== raw.items.length)) {
+      writeStoredJson(STORAGE_KEYS.history, entries);
+    }
+    set({ entries, hydrated: true });
   },
 }));
 
@@ -204,6 +210,7 @@ export const useHistoryStore = create<HistoryStore>((set, get) => ({
 
 interface FavoritesStore {
   favorites: string[];
+  hydrated: boolean;
   toggleFavorite: (toolId: string) => void;
   isFavorite: (toolId: string) => boolean;
   loadFromStorage: () => void;
@@ -211,21 +218,27 @@ interface FavoritesStore {
 
 export const useFavoritesStore = create<FavoritesStore>((set, get) => ({
   favorites: [],
+  hydrated: false,
   toggleFavorite: (toolId) => {
+    if (!get().hydrated) get().loadFromStorage();
     const favs = get().favorites;
     const next = favs.includes(toolId) ? favs.filter((f) => f !== toolId) : [...favs, toolId];
-    set({ favorites: next });
+    set({ favorites: next, hydrated: true });
     writeStoredJson(STORAGE_KEYS.favorites, next);
   },
   isFavorite: (toolId) => get().favorites.includes(toolId),
   loadFromStorage: () => {
     if (typeof window === 'undefined') return;
-    const storedFavorites = parseArrayFromStorage(
+    const raw = parseArrayFromStorage(
       STORAGE_KEYS.favorites,
       (value): value is string => typeof value === 'string',
       STORAGE_KEYS.favoritesLegacy
     );
-    set({ favorites: Array.from(new Set(storedFavorites.filter((toolId) => toolId.length <= 100))).slice(0, 100) });
+    const next = Array.from(new Set(raw.items.filter((toolId) => toolId.length <= 100))).slice(0, 100);
+    if (raw.existed && (raw.changed || next.length !== raw.items.length)) {
+      writeStoredJson(STORAGE_KEYS.favorites, next);
+    }
+    set({ favorites: next, hydrated: true });
   },
 }));
 
@@ -233,6 +246,7 @@ export const useFavoritesStore = create<FavoritesStore>((set, get) => ({
 
 interface ReportsStore {
   reports: SavedReport[];
+  hydrated: boolean;
   addReport: (report: Omit<SavedReport, 'id' | 'createdAt' | 'updatedAt'>) => void;
   removeReport: (id: string) => void;
   clearReports: () => void;
@@ -241,30 +255,34 @@ interface ReportsStore {
 
 export const useReportsStore = create<ReportsStore>((set, get) => ({
   reports: [],
+  hydrated: false,
   addReport: (report) => {
     if (containsPersistenceRestrictedTool(report.toolsUsed)) return;
+    if (!get().hydrated) get().loadFromStorage();
     const now = new Date().toISOString();
     const newReport: SavedReport = { ...report, id: crypto.randomUUID(), createdAt: now, updatedAt: now };
     const reports = [newReport, ...get().reports].slice(0, 100);
-    set({ reports });
+    set({ reports, hydrated: true });
     writeStoredJson(STORAGE_KEYS.reports, reports);
   },
   removeReport: (id) => {
+    if (!get().hydrated) get().loadFromStorage();
     const reports = get().reports.filter((r) => r.id !== id);
-    set({ reports });
+    set({ reports, hydrated: true });
     writeStoredJson(STORAGE_KEYS.reports, reports);
   },
   clearReports: () => {
-    set({ reports: [] });
+    set({ reports: [], hydrated: true });
     removeStored(STORAGE_KEYS.reports);
     removeStored(STORAGE_KEYS.reportsLegacy);
   },
   loadFromStorage: () => {
     if (typeof window === 'undefined') return;
-    const reports = filterPrivateReports(
-      parseArrayFromStorage(STORAGE_KEYS.reports, isSavedReport, STORAGE_KEYS.reportsLegacy)
-    );
-    writeStoredJson(STORAGE_KEYS.reports, reports);
-    set({ reports });
+    const raw = parseArrayFromStorage(STORAGE_KEYS.reports, isSavedReport, STORAGE_KEYS.reportsLegacy);
+    const reports = filterPrivateReports(raw.items);
+    if (raw.existed && (raw.changed || reports.length !== raw.items.length)) {
+      writeStoredJson(STORAGE_KEYS.reports, reports);
+    }
+    set({ reports, hydrated: true });
   },
 }));

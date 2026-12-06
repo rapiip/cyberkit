@@ -17,10 +17,12 @@ export default function AppShellLayout({
     <div className="flex min-h-full">
       <a href="#main-content" className="skip-link">Skip to main content</a>
       <Sidebar />
-      <main id="main-content" className="flex min-h-screen min-w-0 flex-1 flex-col overflow-x-hidden pt-14 md:pt-0">
+      <div className="flex min-h-screen min-w-0 flex-1 flex-col overflow-x-hidden pt-14 md:pt-0">
         <ConsoleHeader />
-        <div className="min-w-0 flex-1">{children}</div>
-      </main>
+        <main id="main-content" className="min-w-0 flex-1">
+          {children}
+        </main>
+      </div>
       <CommandPalette />
     </div>
   );

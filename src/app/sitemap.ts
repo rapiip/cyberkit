@@ -11,6 +11,7 @@ const staticRoutes: Array<{
   { route: '/dashboard', changeFrequency: 'weekly', priority: 0.9 },
   { route: '/workspaces', changeFrequency: 'weekly', priority: 0.95 },
   { route: '/audit', changeFrequency: 'weekly', priority: 0.9 },
+  { route: '/watchlist', changeFrequency: 'weekly', priority: 0.7 },
   { route: '/labs', changeFrequency: 'monthly', priority: 0.8 },
   { route: '/about', changeFrequency: 'yearly', priority: 0.5 },
   { route: '/history', changeFrequency: 'yearly', priority: 0.3 },

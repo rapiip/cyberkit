@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { useRouter } from 'next/navigation';
 import { AnimatePresence, motion } from 'framer-motion';
 import { Command, Search, Terminal, X } from 'lucide-react';
@@ -25,6 +25,7 @@ export default function CommandPalette() {
   const [selectedIndex, setSelectedIndex] = useState(0);
   const inputRef = useRef<HTMLInputElement>(null);
   const dialogRef = useRef<HTMLDivElement>(null);
+  const previousFocusRef = useRef<HTMLElement | null>(null);
   const router = useRouter();
   const valueCommand = useMemo(() => parseValueCommand(query), [query]);
   const searchResults = useMemo(() => searchWorkspaceNavigation(query).slice(0, 8), [query]);
@@ -76,12 +77,24 @@ export default function CommandPalette() {
   }, []);
 
   useEffect(() => {
+    if (open) return;
+    const prev = previousFocusRef.current;
+    if (!prev) return;
+    previousFocusRef.current = null;
+    if (prev.isConnected) {
+      const timer = window.setTimeout(() => prev.focus(), 0);
+      return () => window.clearTimeout(timer);
+    }
+  }, [open]);
+
+  useEffect(() => {
     const handleGlobalKey = (event: KeyboardEvent) => {
       if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'k') {
         event.preventDefault();
         if (open) {
           closePalette();
         } else {
+          previousFocusRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
           setOpen(true);
         }
         return;
@@ -128,8 +141,16 @@ export default function CommandPalette() {
   }, [open]);
 
   useEffect(() => {
-    if (open) window.setTimeout(() => inputRef.current?.focus(), 30);
+    if (!open) return;
+    const timer = window.setTimeout(() => inputRef.current?.focus(), 30);
+    return () => window.clearTimeout(timer);
   }, [open]);
+
+  useEffect(() => {
+    if (!open) return;
+    const el = document.getElementById(`command-result-${safeSelectedIndex}`);
+    el?.scrollIntoView({ block: 'nearest' });
+  }, [open, safeSelectedIndex]);
 
   const navigate = (href: string) => {
     router.push(href);
@@ -243,7 +264,13 @@ export default function CommandPalette() {
   );
 }
 
+const subscribeNoop = () => () => {};
+const getIsMacClient = () => /Mac|iPhone|iPad|iPod/i.test(navigator.platform || navigator.userAgent);
+const getIsMacServer = () => false;
+
 export function CommandPaletteTrigger() {
+  const isMac = useSyncExternalStore(subscribeNoop, getIsMacClient, getIsMacServer);
+
   return (
     <button
       type="button"
@@ -251,10 +278,10 @@ export function CommandPaletteTrigger() {
       className="flex min-h-11 min-w-11 shrink-0 items-center justify-center gap-2 rounded-md border border-border bg-surface px-3 py-1.5 md:min-h-9 text-xs text-muted-foreground transition-all hover:border-[color:var(--accent-border)] hover:bg-surface-hover hover:text-foreground"
       aria-label="Open command palette"
     >
-      <Search size={14} />
+      <Search size={14} aria-hidden="true" />
       <span className="hidden sm:inline">Search workflows</span>
       <kbd className="hidden items-center gap-0.5 rounded border border-border bg-muted px-1.5 py-0.5 text-xs sm:flex">
-        <Command size={10} /> K
+        {isMac ? <Command size={10} aria-hidden="true" /> : <span>Ctrl</span>} K
       </kbd>
     </button>
   );

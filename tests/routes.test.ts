@@ -333,7 +333,7 @@ test('ip route returns approximate geolocation disclaimer and provider metadata'
     assert.equal(data.organization, 'Google Public DNS');
     assert.equal(data.asn, 'AS15169');
     assert.match(data.precisionDisclaimer, /approximate/i);
-    assert.deepEqual(data.threatIntel.configuredProviders, ['AbuseIPDB', 'Shodan', 'VirusTotal']);
+    assert.deepEqual(data.threatIntel.configuredProviders, ['AbuseIPDB', 'Shodan', 'VirusTotal', 'URLhaus']);
     const intelJson = JSON.stringify(data.threatIntel);
     assert.doesNotMatch(intelJson, /secret-test-key/);
     assert.match(String(data.threatIntel.providers.shodan.error), /Shodan lookup failed/);

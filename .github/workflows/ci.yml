@@ -1,5 +1,12 @@
 name: CI
 
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 on:
   pull_request:
   push:
@@ -47,7 +54,7 @@ jobs:
         # 'Warning: Restrictive licenses found' terminated the value, so the whole
         # workflow failed to parse and every run completed with zero jobs.
         run: |
-          npx license-checker --summary --failOn 'GPL;AGPL;LGPL' || echo 'Warning: Restrictive licenses found'
+          npx --yes license-checker@25.0.1 --summary --failOn 'GPL;AGPL;LGPL' || echo 'Warning: Restrictive licenses found'
 
   e2e:
     runs-on: ubuntu-latest
@@ -99,12 +106,13 @@ jobs:
         uses: trufflesecurity/trufflehog@20652fbbdefffcdaa493a5bf57ab2ac6b1db715b # v3.97.1
         with:
           path: ./
-          base: ${{ github.event.repository.default_branch }}
+          base: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event.before }}
           head: HEAD
 
   sast:
     runs-on: ubuntu-latest
     permissions:
+      contents: read
       security-events: write
     steps:
       - name: Checkout

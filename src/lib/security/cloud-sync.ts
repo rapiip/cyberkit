@@ -117,17 +117,21 @@ export async function encryptSyncData(
   const iv = crypto.getRandomValues(new Uint8Array(12));
   const key = await deriveSyncKey(passphrase, salt);
   const plaintext = new TextEncoder().encode(JSON.stringify(data));
-  const ciphertext = await crypto.subtle.encrypt(
-    {
-      name: 'AES-GCM',
-      iv,
-      additionalData: new TextEncoder().encode(`cyberkit-sync:v${CLOUD_SYNC_FORMAT_VERSION}`),
-      tagLength: 128,
-    },
-    key,
-    plaintext
-  );
-  plaintext.fill(0);
+  let ciphertext: ArrayBuffer;
+  try {
+    ciphertext = await crypto.subtle.encrypt(
+      {
+        name: 'AES-GCM',
+        iv,
+        additionalData: new TextEncoder().encode(`cyberkit-sync:v${CLOUD_SYNC_FORMAT_VERSION}`),
+        tagLength: 128,
+      },
+      key,
+      plaintext
+    );
+  } finally {
+    plaintext.fill(0);
+  }
   return {
     version: CLOUD_SYNC_FORMAT_VERSION,
     ciphertext: bytesToBase64(new Uint8Array(ciphertext)),

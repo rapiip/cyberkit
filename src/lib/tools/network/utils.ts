@@ -53,8 +53,17 @@ function expandIpv6(input: string) {
     throw new Error('Invalid IPv6 address. "::" may appear at most once.');
   }
   const [head, tail] = compressionParts;
-  const headParts = head ? head.split(':').filter(Boolean) : [];
-  const tailParts = tail ? tail.split(':').filter(Boolean) : [];
+  if (head.startsWith(':') || head.endsWith(':')) {
+    throw new Error('Invalid IPv6 address.');
+  }
+  if (tail !== undefined && (tail.startsWith(':') || tail.endsWith(':'))) {
+    throw new Error('Invalid IPv6 address.');
+  }
+  const headParts = head === '' ? [] : head.split(':');
+  const tailParts = !tail ? [] : tail.split(':');
+  if (headParts.some((part) => part === '') || tailParts.some((part) => part === '')) {
+    throw new Error('Invalid IPv6 address.');
+  }
   const total = headParts.length + tailParts.length;
   if (total > 8 || (compressionParts.length === 2 && total >= 8)) {
     throw new Error('Invalid IPv6 address.');
@@ -199,11 +208,11 @@ export function analyzeCidr(input: string) {
   const parts = input.trim().split('/');
   if (parts.length !== 2) throw new Error('CIDR must use address/prefix notation.');
   const [addressPart, prefixPart] = parts;
-  if (!addressPart || prefixPart === undefined) {
-    throw new Error('CIDR must use address/prefix notation.');
+  if (!addressPart.trim() || !prefixPart || !/^\d+$/.test(prefixPart.trim())) {
+    throw new Error('CIDR prefix must be a non-negative integer.');
   }
-  const parsed = parseAddress(addressPart);
-  const prefix = Number(prefixPart);
+  const parsed = parseAddress(addressPart.trim());
+  const prefix = Number(prefixPart.trim());
   if (!Number.isInteger(prefix)) {
     throw new Error('CIDR prefix must be an integer.');
   }
@@ -241,13 +250,20 @@ export function analyzeCidr(input: string) {
 }
 
 export function analyzeSubnet(address: string, maskOrPrefix: string) {
-  const parsed = parseAddress(address.trim());
-  const prefix = maskOrPrefix.trim().startsWith('/')
-    ? Number(maskOrPrefix.trim().slice(1))
-    : parsed.version === 4
-      ? prefixFromMask(maskOrPrefix.trim())
-      : (() => {
-          throw new Error('IPv6 subnet input requires prefix notation such as /64.');
-        })();
-  return analyzeCidr(`${address.trim()}/${prefix}`);
+  const trimmedAddress = address.trim();
+  const trimmedMask = maskOrPrefix.trim();
+  const parsed = parseAddress(trimmedAddress);
+  let prefix: number;
+  if (trimmedMask.startsWith('/')) {
+    const rawPrefix = trimmedMask.slice(1).trim();
+    if (!/^\d+$/.test(rawPrefix)) {
+      throw new Error('Subnet prefix must be a non-negative integer such as /24.');
+    }
+    prefix = Number(rawPrefix);
+  } else if (parsed.version === 4) {
+    prefix = prefixFromMask(trimmedMask);
+  } else {
+    throw new Error('IPv6 subnet input requires prefix notation such as /64.');
+  }
+  return analyzeCidr(`${trimmedAddress}/${prefix}`);
 }

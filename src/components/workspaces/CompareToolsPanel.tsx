@@ -122,7 +122,7 @@ function ComparePanel({ side, tools, state, onChange, onRun, onPipe }: ComparePa
                 hasRun: false,
               });
             }}
-            className="input-cyber py-1 text-xs"
+            className="input-cyber w-auto py-1 text-xs"
           >
             {tools.map((item) => (
               <option key={item.id} value={item.id}>

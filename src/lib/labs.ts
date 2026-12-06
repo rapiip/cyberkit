@@ -81,6 +81,24 @@ export const securityLabs: LabDefinition[] = [
     accentClass: 'border-cyber-pink/30 bg-cyber-pink/10 text-cyber-pink',
     topics: ['Cross-Site Request Forgery', 'SameSite Cookies', 'Anti-CSRF Tokens'],
   },
+  {
+    id: 'ssrf',
+    name: 'SSRF Lab',
+    description:
+      'Probe a simulated URL fetcher to reach cloud metadata and loopback services, then toggle DNS and private-IP egress guards to block bypasses.',
+    difficulty: 'Advanced',
+    accentClass: 'border-cyber-red/30 bg-cyber-red/10 text-cyber-red',
+    topics: ['Server-Side Request Forgery', 'Cloud Metadata (IMDS)', 'Private IP Blocking', 'DNS Rebinding'],
+  },
+  {
+    id: 'jwt',
+    name: 'JWT Manipulation Lab',
+    description:
+      'Forge token claims and test alg=none downgrades against an unverified endpoint, then enable strict algorithm allowlisting and signature checks.',
+    difficulty: 'Intermediate',
+    accentClass: 'border-cyber-cyan/30 bg-cyber-cyan/10 text-cyber-cyan',
+    topics: ['JWT Security', 'alg=none Attack', 'Signature Verification', 'Privilege Escalation'],
+  },
 ];
 
 export function getLabById(id: string) {

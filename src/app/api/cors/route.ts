@@ -19,6 +19,7 @@ interface CorsProbeResult {
   allowMethods?: string | null;
   allowHeaders?: string | null;
   exposeHeaders?: string | null;
+  vary?: string | null;
   note?: string;
   error?: string;
 }
@@ -39,43 +40,48 @@ async function checkOrigin(targetUrl: URL, origin: string): Promise<CorsProbeRes
       TIMEOUTS.httpMs
     );
 
-    return {
-      originTested: origin,
-      status: response.status,
-      allowOrigin: response.headers.get('access-control-allow-origin'),
-      allowCredentials: response.headers.get('access-control-allow-credentials') === 'true',
-      allowMethods: response.headers.get('access-control-allow-methods'),
-      allowHeaders: response.headers.get('access-control-allow-headers'),
-      exposeHeaders: response.headers.get('access-control-expose-headers'),
-    };
-  } catch {
-    try {
-      const response = await fetchPublicHttp(
-        targetUrl,
-        {
-          method: 'GET',
-          headers: {
-            Origin: origin,
-            'User-Agent': 'CyberKitCORSAnalyzer/1.0',
-          },
-        },
-        TIMEOUTS.httpMs
-      );
-
+    if (response.status !== 405 && response.status !== 501) {
       return {
         originTested: origin,
         status: response.status,
         allowOrigin: response.headers.get('access-control-allow-origin'),
         allowCredentials: response.headers.get('access-control-allow-credentials') === 'true',
-        allowMethods: null,
-        allowHeaders: null,
-        exposeHeaders: null,
-        note: 'OPTIONS preflight failed, fell back to GET request',
+        allowMethods: response.headers.get('access-control-allow-methods'),
+        allowHeaders: response.headers.get('access-control-allow-headers'),
+        exposeHeaders: response.headers.get('access-control-expose-headers'),
+        vary: response.headers.get('vary'),
       };
-    } catch (error) {
-      const message = error instanceof Error ? error.message : 'Host connection failed';
-      return { originTested: origin, error: message };
     }
+  } catch {
+    // Fall back to GET below.
+  }
+
+  try {
+    const response = await fetchPublicHttp(
+      targetUrl,
+      {
+        method: 'GET',
+        headers: {
+          Origin: origin,
+          'User-Agent': 'CyberKitCORSAnalyzer/1.0',
+        },
+      },
+      TIMEOUTS.httpMs
+    );
+
+    return {
+      originTested: origin,
+      status: response.status,
+      allowOrigin: response.headers.get('access-control-allow-origin'),
+      allowCredentials: response.headers.get('access-control-allow-credentials') === 'true',
+      allowMethods: null,
+      allowHeaders: null,
+      exposeHeaders: null,
+      vary: response.headers.get('vary'),
+      note: 'OPTIONS preflight unavailable, fell back to GET request',
+    };
+  } catch {
+    return { originTested: origin, error: 'Host connection failed' };
   }
 }
 
@@ -87,8 +93,6 @@ export async function POST(request: Request) {
     }
 
     const targetUrl = normalizeTargetUrl(body.url);
-    await resolveAndBlockPrivateIp(targetUrl.hostname);
-
     const rate = await consumeRateLimit(request, targetUrl.hostname, {
       endpoint: 'cors',
       ipLimit: 30,
@@ -97,32 +101,61 @@ export async function POST(request: Request) {
     });
     if (rate.limited) return rateLimitResponse(rate.retryAfter);
 
-    const [maliciousOriginResult, wildcardResult] = await Promise.all([
+    await resolveAndBlockPrivateIp(targetUrl.hostname);
+
+    const [maliciousOriginResult, nullOriginResult] = await Promise.all([
       checkOrigin(targetUrl, 'https://evil.example.com'),
-      checkOrigin(targetUrl, '*'),
+      checkOrigin(targetUrl, 'null'),
     ]);
 
     const findings: string[] = [];
-    let vulnerabilityLevel: 'critical' | 'high' | 'medium' | 'low' | 'info' = 'info';
+    type CorsSeverity = 'critical' | 'high' | 'medium' | 'low' | 'info';
+    const severityRank: Record<CorsSeverity, number> = {
+      info: 0,
+      low: 1,
+      medium: 2,
+      high: 3,
+      critical: 4,
+    };
+    let vulnerabilityLevel: CorsSeverity = 'info';
+    const raiseSeverity = (next: CorsSeverity) => {
+      if (severityRank[next] > severityRank[vulnerabilityLevel]) {
+        vulnerabilityLevel = next;
+      }
+    };
 
-    if (maliciousOriginResult.allowOrigin) {
-      if (
-        maliciousOriginResult.allowOrigin === 'https://evil.example.com' ||
-        maliciousOriginResult.allowOrigin === '*'
-      ) {
-        findings.push(`Vulnerability: CORS policy reflects origin or allows arbitrary origins: ${maliciousOriginResult.allowOrigin}`);
-        vulnerabilityLevel = 'high';
-
-        if (maliciousOriginResult.allowCredentials) {
-          findings.push('CRITICAL VULNERABILITY: arbitrary CORS origin is allowed with credentials enabled.');
-          vulnerabilityLevel = 'critical';
-        }
+    if (maliciousOriginResult.allowOrigin === 'https://evil.example.com') {
+      findings.push(
+        `Vulnerability: CORS policy reflects arbitrary untrusted origin (${maliciousOriginResult.allowOrigin}).`
+      );
+      raiseSeverity('high');
+      if (maliciousOriginResult.allowCredentials) {
+        findings.push(
+          'CRITICAL VULNERABILITY: Arbitrary CORS origin reflection is combined with Access-Control-Allow-Credentials: true.'
+        );
+        raiseSeverity('critical');
+      }
+    } else if (maliciousOriginResult.allowOrigin === '*') {
+      findings.push('CORS policy sets Access-Control-Allow-Origin to wildcard (*).');
+      raiseSeverity('medium');
+      if (maliciousOriginResult.allowCredentials) {
+        findings.push(
+          'Misconfiguration: wildcard Access-Control-Allow-Origin (*) is combined with Access-Control-Allow-Credentials: true (browsers block credentialed wildcard reads, but this indicates a fragile configuration).'
+        );
       }
     }
 
-    if (wildcardResult.allowOrigin === '*') {
+    if (nullOriginResult.allowOrigin === 'null') {
+      findings.push('Vulnerability: CORS policy trusts the null origin (exploitable from sandboxed iframes).');
+      if (nullOriginResult.allowCredentials) {
+        findings.push('CRITICAL VULNERABILITY: null origin is allowed with Access-Control-Allow-Credentials: true.');
+        raiseSeverity('critical');
+      } else {
+        raiseSeverity('high');
+      }
+    } else if (nullOriginResult.allowOrigin === '*' && maliciousOriginResult.allowOrigin !== '*') {
       findings.push('CORS policy sets Access-Control-Allow-Origin to wildcard (*).');
-      if (vulnerabilityLevel !== 'critical' && vulnerabilityLevel !== 'high') vulnerabilityLevel = 'medium';
+      raiseSeverity('medium');
     }
 
     if (findings.length === 0) {
@@ -133,7 +166,9 @@ export async function POST(request: Request) {
       success: true,
       url: targetUrl.toString(),
       maliciousOriginTest: maliciousOriginResult,
-      wildcardTest: wildcardResult,
+      nullOriginTest: nullOriginResult,
+      // Kept for backwards compatibility with existing API consumers.
+      wildcardTest: nullOriginResult,
       findings,
       vulnerabilityLevel,
     });

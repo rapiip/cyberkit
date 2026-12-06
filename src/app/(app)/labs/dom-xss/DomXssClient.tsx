@@ -21,19 +21,25 @@ const LAB_ID = 'dom-xss';
 type Sink = 'innerHTML' | 'textContent';
 
 const SAMPLE_HASHES = [
-  { label: 'Script tag', hash: '#<script>alert(1)</script>' },
   { label: 'Image onerror', hash: '#<img src=x onerror=alert(1)>' },
+  { label: 'SVG onload', hash: '#<svg/onload=alert(1)>' },
   { label: 'javascript: link', hash: '#<a href="javascript:alert(1)">open</a>' },
+  { label: 'Script tag (HTML5 nuance)', hash: '#<script>alert(1)</script>' },
 ];
 
 function detectMarkup(value: string) {
-  const signals: string[] = [];
-  if (/<script[\s>]/i.test(value)) signals.push('script element');
-  if (/\son[a-z]+\s*=/i.test(value)) signals.push('inline event handler');
-  if (/javascript:/i.test(value)) signals.push('javascript: URL');
-  if (/<iframe[\s>]/i.test(value)) signals.push('inline frame');
-  if (/<svg[\s>]/i.test(value)) signals.push('inline SVG');
-  return signals;
+  const executableSignals: string[] = [];
+  const inertNotes: string[] = [];
+  if (/\son[a-z]+\s*=/i.test(value)) executableSignals.push('inline event handler');
+  if (/javascript:/i.test(value)) executableSignals.push('javascript: URL');
+  if (/<iframe[\s>]/i.test(value)) executableSignals.push('inline frame');
+  if (/<svg[\s>/]/i.test(value) && /\son[a-z]+\s*=/i.test(value)) {
+    executableSignals.push('inline SVG handler');
+  }
+  if (/<script[\s>]/i.test(value)) {
+    inertNotes.push('script element (blocked by HTML5 spec inside innerHTML, but dangerous in document.write or SSR)');
+  }
+  return { executableSignals, inertNotes };
 }
 
 interface ParsedUrl {
@@ -89,19 +95,32 @@ export default function DomXssClient() {
   const { completed, markComplete } = useLabProgress(LAB_ID);
   const [rawUrl, setRawUrl] = useState('https://sandbox.example/profile#guest');
   const [sink, setSink] = useState<Sink>('innerHTML');
+  const [triggeredVulnerable, setTriggeredVulnerable] = useState(false);
 
   const parsed = useMemo(() => parseUrl(rawUrl), [rawUrl]);
-  const signals = useMemo(() => detectMarkup(parsed.decodedHash), [parsed.decodedHash]);
+  const { executableSignals, inertNotes } = useMemo(() => detectMarkup(parsed.decodedHash), [parsed.decodedHash]);
+  const signals = executableSignals;
   const vulnerable = sink === 'innerHTML' && signals.length > 0;
+
+  const handleSelectSink = (nextSink: Sink) => {
+    setSink(nextSink);
+    if (nextSink === 'textContent' && (triggeredVulnerable || signals.length > 0)) {
+      markComplete(LAB_ID);
+    }
+  };
 
   const setHash = (hash: string) => {
     const base = rawUrl.split('#')[0] || 'https://sandbox.example/profile';
     setRawUrl(`${base}${hash}`);
+    if (sink === 'innerHTML' && detectMarkup(decodeURIComponent(hash.slice(1))).executableSignals.length > 0) {
+      setTriggeredVulnerable(true);
+    }
   };
 
   const resetLab = () => {
     setRawUrl('https://sandbox.example/profile#guest');
     setSink('innerHTML');
+    setTriggeredVulnerable(false);
   };
 
   return (
@@ -123,7 +142,7 @@ export default function DomXssClient() {
         </p>
       </motion.div>
 
-      <div className="glass-card flex items-start gap-3 border-status-warn/20 p-4 text-xs" role="alert">
+      <div className="glass-card flex items-start gap-3 border-status-warn/20 p-4 text-xs" role="note">
         <AlertTriangle size={16} className="mt-0.5 shrink-0 text-cyber-amber" />
         <span className="text-muted-foreground">
           <strong className="text-cyber-amber">Simulation only.</strong> The fragment is parsed and classified here.
@@ -196,7 +215,7 @@ export default function DomXssClient() {
             <div className="flex rounded-lg border border-border p-1">
               <button
                 type="button"
-                onClick={() => setSink('innerHTML')}
+                onClick={() => handleSelectSink('innerHTML')}
                 className={`flex-1 rounded-md px-2 py-1.5 font-mono text-xs font-semibold transition-colors ${
                   sink === 'innerHTML' ? 'bg-status-fail/15 text-status-fail' : 'text-muted-foreground hover:text-foreground'
                 }`}
@@ -205,7 +224,7 @@ export default function DomXssClient() {
               </button>
               <button
                 type="button"
-                onClick={() => setSink('textContent')}
+                onClick={() => handleSelectSink('textContent')}
                 className={`flex-1 rounded-md px-2 py-1.5 font-mono text-xs font-semibold transition-colors ${
                   sink === 'textContent' ? 'bg-status-pass/15 text-status-pass' : 'text-muted-foreground hover:text-foreground'
                 }`}
@@ -276,10 +295,15 @@ document.getElementById('greeting').textContent = decodeURIComponent(source);`}
             </div>
 
             <div className="mt-3 rounded-lg border border-border bg-background p-3 font-mono text-xs">
-              <span className="text-muted-foreground">signals: </span>
+              <span className="text-muted-foreground">executable signals: </span>
               <span className={signals.length ? 'text-status-fail' : 'text-status-pass'}>
                 {signals.length ? signals.join(', ') : 'none detected'}
               </span>
+              {inertNotes.length > 0 && (
+                <p className="mt-2 font-sans text-xs text-cyber-amber">
+                  Note: {inertNotes.join('; ')}. Try an event handler such as <code className="font-mono">#&lt;img src=x onerror=alert(1)&gt;</code> to execute via <code className="font-mono">innerHTML</code>.
+                </p>
+              )}
             </div>
           </div>
 

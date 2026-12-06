@@ -39,8 +39,17 @@ export default function SQLiLab() {
     extractedData?: { col1: string; col2: string }[];
   } | null>(null);
   const [activeChallenge, setActiveChallenge] = useState(0);
+  const [solvedLevels, setSolvedLevels] = useState<number[]>([]);
+  const [showSample, setShowSample] = useState(false);
   const [showSecure, setShowSecure] = useState(false);
   const { completed, markComplete } = useLabProgress(LAB_ID);
+
+  const markLevelSolved = (level: number) => {
+    setSolvedLevels((prev) => (prev.includes(level) ? prev : [...prev, level]));
+    markComplete(LAB_ID);
+  };
+
+  const isCommentActive = activeChallenge === 1 && (username.includes('--') || username.includes('/*'));
 
   const simulateLogin = () => {
     const userVal = username.trim();
@@ -51,10 +60,10 @@ export default function SQLiLab() {
       // Challenge 1: OR Bypass
       const hasOr = /'\s*OR\s*'\d+'\s*=\s*'\d+'/i.test(userVal) || /'\s*OR\s*\d+\s*=\s*\d+/i.test(userVal);
       if (hasOr) {
-        markComplete(LAB_ID);
+        markLevelSolved(1);
         setResult({
           success: true,
-          message: '🎉 Level 1 Solved! SQL Authentication Bypass Successful! The OR condition made the WHERE clause evaluate to TRUE for every row.',
+          message: 'Level 1 Solved! SQL Authentication Bypass Successful! The OR condition made the WHERE clause evaluate to TRUE for every row.',
           query,
         });
       } else {
@@ -68,16 +77,16 @@ export default function SQLiLab() {
       // Challenge 2: Comment Bypass
       const hasComment = userVal.toLowerCase().startsWith("admin'") && (userVal.includes('--') || userVal.includes('/*'));
       if (hasComment) {
-        markComplete(LAB_ID);
+        markLevelSolved(2);
         setResult({
           success: true,
-          message: '🎉 Level 2 Solved! Comment-based Bypass Successful! The -- comment truncated the remaining query, ignoring the password check.',
+          message: 'Level 2 Solved! Comment-based Bypass Successful! The SQL comment truncated the remaining query, ignoring the password check.',
           query,
         });
       } else {
         setResult({
           success: false,
-          message: 'Login failed. In the vulnerable pattern, comment syntax can remove the remaining password condition.',
+          message: 'Login failed. In the vulnerable pattern, comment syntax (-- or /*) can remove the remaining password condition.',
           query,
         });
       }
@@ -91,7 +100,7 @@ export default function SQLiLab() {
           { col1: 'john_doe', col2: '$2a$12$J9x1eR5yW4oP1qS2b3v4eOh3sX1q2wZ9...' },
           { col1: 'sec_officer', col2: '$2a$12$K8y9eR5yW4oP1qS2b3v4eOh4sY8q9wA2...' },
         ];
-        markComplete(LAB_ID);
+        markLevelSolved(3);
         setResult({
           success: true,
           message: 'Level 3 solved. The vulnerable query accepted an appended result-set shape and exposed simulated records.',
@@ -127,7 +136,7 @@ export default function SQLiLab() {
         </p>
       </motion.div>
 
-      <div className="glass-card p-4 flex items-start gap-3 text-xs" role="alert">
+      <div className="glass-card p-4 flex items-start gap-3 text-xs" role="note">
         <AlertTriangle size={16} className="text-cyber-amber shrink-0 mt-0.5" />
         <span className="text-muted-foreground">
           <strong className="text-cyber-amber">Educational Sandbox.</strong> No real databases are impacted. Verify your SQL injection skills below.
@@ -141,32 +150,40 @@ export default function SQLiLab() {
         <div className="lg:col-span-4 space-y-4">
           <h2 className="text-sm font-semibold text-foreground">Challenge Tasks</h2>
           <div className="space-y-3">
-            {challenges.map((c, i) => (
-              <button
-                key={i}
-                onClick={() => {
-                  setActiveChallenge(i);
-                  setResult(null);
-                  setUsername('');
-                  setPassword('');
-                }}
-                className={`w-full text-left bg-surface border rounded-xl p-4 transition-all ${
-                  activeChallenge === i 
-                    ? 'border-[color:var(--accent-border)] bg-[color:var(--accent-soft)]' 
-                    : 'border-border hover:border-border-bright'
-                }`}
-              >
-                <div className="flex items-center gap-2 mb-2">
-                  <span className={`text-xs font-mono font-bold px-2 py-0.5 rounded ${
-                    activeChallenge === i ? 'border-[color:var(--accent-border)] bg-[color:var(--accent-soft)] text-cyber-cyan' : 'bg-muted text-muted-foreground'
-                  }`}>
-                    Level {c.level}
-                  </span>
-                  <span className="text-sm font-medium text-foreground">{c.title}</span>
-                </div>
-                <p className="text-xs text-muted-foreground leading-relaxed">{c.hint}</p>
-              </button>
-            ))}
+            {challenges.map((c, i) => {
+              const levelSolved = solvedLevels.includes(c.level);
+              return (
+                <button
+                  key={c.level}
+                  type="button"
+                  onClick={() => {
+                    setActiveChallenge(i);
+                    setResult(null);
+                    setUsername('');
+                    setPassword('');
+                    setShowSample(false);
+                  }}
+                  className={`w-full text-left bg-surface border rounded-xl p-4 transition-all ${
+                    activeChallenge === i
+                      ? 'border-[color:var(--accent-border)] bg-[color:var(--accent-soft)]'
+                      : 'border-border hover:border-border-bright'
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-2 mb-2">
+                    <div className="flex items-center gap-2">
+                      <span className={`text-xs font-mono font-bold px-2 py-0.5 rounded ${
+                        activeChallenge === i ? 'border-[color:var(--accent-border)] bg-[color:var(--accent-soft)] text-cyber-cyan' : 'bg-muted text-muted-foreground'
+                      }`}>
+                        Level {c.level}
+                      </span>
+                      <span className="text-sm font-medium text-foreground">{c.title}</span>
+                    </div>
+                    {levelSolved && <CheckCircle size={14} className="shrink-0 text-status-pass" aria-label={`Level ${c.level} solved`} />}
+                  </div>
+                  <p className="text-xs text-muted-foreground leading-relaxed">{c.hint}</p>
+                </button>
+              );
+            })}
           </div>
         </div>
 
@@ -177,9 +194,24 @@ export default function SQLiLab() {
               <Code size={16} className="text-cyber-cyan" /> Simulated Portal Login
             </h2>
 
-            <div className="space-y-4">
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                simulateLogin();
+              }}
+              className="space-y-4"
+            >
               <div>
-                <label htmlFor="sqli-username" className="text-xs font-semibold text-muted-foreground uppercase tracking-wider mb-2 block">Username</label>
+                <div className="flex items-center justify-between mb-2">
+                  <label htmlFor="sqli-username" className="text-xs font-semibold text-muted-foreground uppercase tracking-wider block">Username</label>
+                  <button
+                    type="button"
+                    onClick={() => setShowSample((prev) => !prev)}
+                    className="text-xs text-cyber-cyan hover:text-foreground font-medium"
+                  >
+                    {showSample ? 'Hide Sample Payload' : 'Show Sample Payload'}
+                  </button>
+                </div>
                 <input
                   id="sqli-username"
                   value={username}
@@ -187,12 +219,24 @@ export default function SQLiLab() {
                   placeholder="Enter username..."
                   className="input-cyber px-4 py-2.5 text-sm font-mono"
                 />
+                {showSample && (
+                  <div className="mt-2 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border bg-[color:var(--panel-subtle)] px-3 py-2 text-xs">
+                    <code className="font-mono text-cyber-cyan">{challenges[activeChallenge].payload}</code>
+                    <button
+                      type="button"
+                      onClick={() => setUsername(challenges[activeChallenge].payload)}
+                      className="rounded border border-border px-2 py-0.5 text-xs text-foreground hover:border-border-bright"
+                    >
+                      Fill payload
+                    </button>
+                  </div>
+                )}
               </div>
 
               <div>
                 <label htmlFor="sqli-password" className="text-xs font-semibold text-muted-foreground uppercase tracking-wider mb-2 block">
                   Password
-                  {activeChallenge === 1 && username.includes("'") && (
+                  {isCommentActive && (
                     <span className="ml-2 text-cyber-amber font-normal normal-case tracking-normal">(disabled by SQL comment — password check bypassed)</span>
                   )}
                 </label>
@@ -202,18 +246,18 @@ export default function SQLiLab() {
                   onChange={e => setPassword(e.target.value)}
                   placeholder="Enter password..."
                   className="input-cyber px-4 py-2.5 text-sm font-mono"
-                  disabled={activeChallenge === 1 && username.includes("'")}
-                  aria-disabled={activeChallenge === 1 && username.includes("'")}
+                  disabled={isCommentActive}
+                  aria-disabled={isCommentActive}
                 />
               </div>
               
               <button 
-                onClick={simulateLogin} 
+                type="submit"
                 className="btn-cyber btn-primary w-full text-sm"
               >
                 <Play size={14} fill="currentColor" /> Execute Database Query
               </button>
-            </div>
+            </form>
 
             {/* Query & Result Visuals */}
             <AnimatePresence>
@@ -275,6 +319,7 @@ export default function SQLiLab() {
                 <Shield size={16} className="text-status-pass" /> Secure Fix Comparison
               </h2>
               <button 
+                type="button"
                 onClick={() => setShowSecure(!showSecure)} 
                 className="text-xs text-cyber-cyan hover:text-foreground font-semibold"
               >

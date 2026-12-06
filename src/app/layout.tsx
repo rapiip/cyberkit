@@ -1,7 +1,16 @@
-import type { Metadata } from "next";
+import type { Metadata, Viewport } from "next";
 import { Geist, Geist_Mono } from "next/font/google";
 import "./globals.css";
 import MotionProvider from "@/components/MotionProvider";
+import PwaRegistrar from "@/components/PwaRegistrar";
+import ThemeProvider from "@/components/ThemeProvider";
+
+export const viewport: Viewport = {
+  themeColor: [
+    { media: "(prefers-color-scheme: dark)", color: "#15151c" },
+    { media: "(prefers-color-scheme: light)", color: "#f6f6fb" },
+  ],
+};
 
 const geistSans = Geist({
   variable: "--font-geist-sans",
@@ -67,7 +76,9 @@ export default function RootLayout({
       className={`${geistSans.variable} ${geistMono.variable} h-full antialiased`}
     >
       <body className="min-h-full">
+        <ThemeProvider />
         <MotionProvider>{children}</MotionProvider>
+        <PwaRegistrar />
       </body>
     </html>
   );

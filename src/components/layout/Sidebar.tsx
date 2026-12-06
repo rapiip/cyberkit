@@ -26,7 +26,7 @@ export default function Sidebar() {
 
   useEffect(() => {
     if (!mobileOpen) return;
-    window.setTimeout(() => closeButtonRef.current?.focus(), 0);
+    const focusTimer = window.setTimeout(() => closeButtonRef.current?.focus(), 0);
     const closeOnEscape = (event: KeyboardEvent) => {
       if (event.key === 'Escape') {
         setMobileOpen(false);
@@ -63,6 +63,7 @@ export default function Sidebar() {
     window.addEventListener('keydown', closeOnEscape);
     window.addEventListener('keydown', trapFocus);
     return () => {
+      window.clearTimeout(focusTimer);
       document.body.style.overflow = previousOverflow;
       window.removeEventListener('keydown', closeOnEscape);
       window.removeEventListener('keydown', trapFocus);
@@ -75,7 +76,7 @@ export default function Sidebar() {
     return pathname.startsWith(href);
   };
 
-  const renderNavigation = (items: NavigationItem[], isCollapsed: boolean) =>
+  const renderNavigation = (items: NavigationItem[], isCollapsed: boolean, isMobile: boolean) =>
     items.map((item) => {
       const Icon = navigationIcons[item.icon];
       const active = isActive(item.href);
@@ -93,7 +94,7 @@ export default function Sidebar() {
         >
           {active && (
             <motion.span
-              layoutId={isCollapsed ? 'desktopNavIndicator' : undefined}
+              layoutId={!isMobile ? 'desktopNavIndicator' : undefined}
               className="absolute inset-0 rounded-lg border border-cyber-cyan/18 bg-cyber-cyan/10"
             />
           )}
@@ -103,7 +104,7 @@ export default function Sidebar() {
       );
     });
 
-  const sidebarContent = (isCollapsed: boolean) => (
+  const sidebarContent = (isCollapsed: boolean, isMobile: boolean) => (
     <div className="flex h-full flex-col overflow-hidden">
       <div className="flex h-[68px] shrink-0 items-center border-b border-border px-5">
         <Link href="/" aria-label="CyberKit home" className="flex items-center gap-2">
@@ -114,11 +115,11 @@ export default function Sidebar() {
 
       <nav aria-label="Primary navigation" className="flex-1 overflow-y-auto px-2 py-4 scrollbar-thin">
         {!isCollapsed && <p className="app-section-label px-3 pb-2">Console</p>}
-        <div className="space-y-1">{renderNavigation(primaryNavigation, isCollapsed)}</div>
+        <div className="space-y-1">{renderNavigation(primaryNavigation, isCollapsed, isMobile)}</div>
 
         <div className="my-4 border-t border-border/70" />
-        {!isCollapsed && <p className="app-section-label px-3 pb-2">Tools & library</p>}
-        <div className="space-y-1">{renderNavigation(secondaryNavigation, isCollapsed)}</div>
+        {!isCollapsed && <p className="app-section-label px-3 pb-2">Tools &amp; library</p>}
+        <div className="space-y-1">{renderNavigation(secondaryNavigation, isCollapsed, isMobile)}</div>
       </nav>
 
       <div className="hidden shrink-0 border-t border-border px-2 py-3 md:flex">
@@ -155,7 +156,10 @@ export default function Sidebar() {
             animate={{ opacity: 1 }}
             exit={{ opacity: 0 }}
             className="fixed inset-0 z-40 bg-black/72 backdrop-blur-sm md:hidden"
-            onClick={() => setMobileOpen(false)}
+            onClick={() => {
+              setMobileOpen(false);
+              openButtonRef.current?.focus();
+            }}
           >
             <motion.aside
               ref={mobileDialogRef}
@@ -180,7 +184,7 @@ export default function Sidebar() {
               >
                 <X size={20} />
               </button>
-              {sidebarContent(false)}
+              {sidebarContent(false, true)}
             </motion.aside>
           </motion.div>
         )}
@@ -192,7 +196,7 @@ export default function Sidebar() {
         transition={{ type: 'spring', stiffness: 220, damping: 26 }}
         className="fixed left-0 top-0 z-30 hidden h-screen flex-col border-r border-border bg-surface md:flex"
       >
-        {sidebarContent(collapsed)}
+        {sidebarContent(collapsed, false)}
       </motion.aside>
       <motion.div
         initial={false}

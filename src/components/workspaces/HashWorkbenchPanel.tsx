@@ -1,7 +1,7 @@
 'use client';
 
-import { useState } from 'react';
-import { CheckCheck, FileDigit, Fingerprint, ShieldAlert } from 'lucide-react';
+import { useMemo, useState } from 'react';
+import { Check, CheckCheck, Copy, FileDigit, Fingerprint, ShieldAlert } from 'lucide-react';
 import StatePanel from '@/components/ui/StatePanel';
 import { compareHashValues, hashFileWithProgress, hashText, type HashAlgorithm } from '@/lib/security/hash';
 
@@ -11,7 +11,8 @@ export default function HashWorkbenchPanel() {
   const [textInput, setTextInput] = useState('');
   const [algorithm, setAlgorithm] = useState<HashAlgorithm>('SHA-256');
   const [expectedHash, setExpectedHash] = useState('');
-  const [textResult, setTextResult] = useState<{ hash: string; expected?: boolean } | null>(null);
+  const [textResult, setTextResult] = useState<{ hash: string; algorithm: HashAlgorithm } | null>(null);
+  const [copiedId, setCopiedId] = useState<string | null>(null);
   const [compareLeft, setCompareLeft] = useState('');
   const [compareRight, setCompareRight] = useState('');
   const [compareResult, setCompareResult] = useState<{ match: boolean; actual: string; expected: string } | null>(null);
@@ -19,14 +20,31 @@ export default function HashWorkbenchPanel() {
   const [progressLabel, setProgressLabel] = useState('');
   const [error, setError] = useState('');
 
+  const copyValue = async (id: string, value: string) => {
+    try {
+      await navigator.clipboard.writeText(value);
+      setCopiedId(id);
+      window.setTimeout(() => setCopiedId((cur) => (cur === id ? null : cur)), 1500);
+    } catch {
+      // Ignore clipboard permission errors.
+    }
+  };
+
+  // Recompute expected-hash match live whenever either textResult or expectedHash changes.
+  const expectedMatch = useMemo(() => {
+    if (!textResult || !expectedHash.trim()) return null;
+    try {
+      return compareHashValues(textResult.hash, expectedHash).match;
+    } catch {
+      return false;
+    }
+  }, [textResult, expectedHash]);
+
   const runTextHash = async () => {
     setError('');
     try {
       const hash = await hashText(algorithm, textInput);
-      const verification = expectedHash.trim()
-        ? compareHashValues(hash, expectedHash)
-        : null;
-      setTextResult({ hash, expected: verification?.match });
+      setTextResult({ hash, algorithm });
     } catch (hashError) {
       setTextResult(null);
       setError(hashError instanceof Error ? hashError.message : 'Text hash failed.');
@@ -68,13 +86,19 @@ export default function HashWorkbenchPanel() {
       </div>
 
       {error && (
-        <div className="mb-4 rounded-lg border border-status-fail/20 bg-status-fail/10 p-3 text-sm text-status-fail">
+        <div role="alert" className="mb-4 rounded-lg border border-status-fail/20 bg-status-fail/10 p-3 text-sm text-status-fail">
           {error}
         </div>
       )}
 
       <div className="grid grid-cols-1 gap-4 xl:grid-cols-3">
-        <div className="glass-card p-4">
+        <form
+          className="glass-card p-4"
+          onSubmit={(event) => {
+            event.preventDefault();
+            void runTextHash();
+          }}
+        >
           <div className="mb-3 flex items-center gap-2 text-sm font-semibold">
             <Fingerprint size={16} /> Text Hash + Expected Verification
           </div>
@@ -111,23 +135,41 @@ export default function HashWorkbenchPanel() {
                 placeholder="Optional expected hash"
               />
             </div>
-            <button type="button" onClick={runTextHash} className="btn-cyber btn-primary btn-sm">
+            <button type="submit" className="btn-cyber btn-primary btn-sm">
               Run text hash
             </button>
           </div>
           {textResult ? (
             <div className="mt-3 space-y-2 text-xs">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-muted-foreground">{textResult.algorithm} digest</span>
+                <button
+                  type="button"
+                  onClick={() => void copyValue('text', textResult.hash)}
+                  className="btn-cyber btn-ghost btn-sm"
+                  aria-label="Copy computed hash"
+                >
+                  {copiedId === 'text' ? <Check size={12} className="text-cyber-green" /> : <Copy size={12} />}
+                  {copiedId === 'text' ? 'Copied' : 'Copy'}
+                </button>
+              </div>
               <pre className="overflow-auto whitespace-pre-wrap rounded-lg bg-background p-3 font-mono" title={textResult.hash}>{textResult.hash}</pre>
-              {expectedHash.trim() && (
-                <p className={textResult.expected ? 'text-status-pass' : 'text-status-fail'}>
-                  {textResult.expected ? 'Expected hash matched.' : 'Expected hash did not match.'}
+              {expectedMatch !== null && (
+                <p className={expectedMatch ? 'text-status-pass' : 'text-status-fail'}>
+                  {expectedMatch ? 'Expected hash matched.' : 'Expected hash did not match.'}
                 </p>
               )}
             </div>
           ) : null}
-        </div>
+        </form>
 
-        <div className="glass-card p-4">
+        <form
+          className="glass-card p-4"
+          onSubmit={(event) => {
+            event.preventDefault();
+            runCompare();
+          }}
+        >
           <div className="mb-3 flex items-center gap-2 text-sm font-semibold">
             <CheckCheck size={16} /> Checksum Comparison
           </div>
@@ -147,7 +189,7 @@ export default function HashWorkbenchPanel() {
             className="input-cyber text-sm"
             placeholder="Second hash value"
           />
-          <button type="button" onClick={runCompare} className="btn-cyber btn-secondary btn-sm mt-3">
+          <button type="submit" className="btn-cyber btn-secondary btn-sm mt-3">
             Compare hashes
           </button>
           {compareResult ? (
@@ -155,12 +197,12 @@ export default function HashWorkbenchPanel() {
               <p className={compareResult.match ? 'text-status-pass' : 'text-status-fail'}>
                 {compareResult.match ? 'Hashes match.' : 'Hashes differ.'}
               </p>
-              <p className="mt-2 font-mono text-xs text-muted-foreground" title={compareResult.actual}>
+              <p className="mt-2 break-all font-mono text-xs text-muted-foreground" title={compareResult.actual}>
                 {compareResult.actual}
               </p>
             </div>
           ) : null}
-        </div>
+        </form>
 
         <div className="glass-card p-4">
           <div className="mb-3 flex items-center gap-2 text-sm font-semibold">
@@ -171,14 +213,25 @@ export default function HashWorkbenchPanel() {
             id="hash-file-input"
             type="file"
             className="input-cyber text-sm"
-            onChange={(event) => runFileHash(event.target.files?.[0] || null)}
+            onChange={(event) => void runFileHash(event.target.files?.[0] || null)}
           />
           {progressLabel && (
             <p className="mt-3 text-xs text-muted-foreground" role="status" aria-live="polite">{progressLabel}</p>
           )}
           {fileResult ? (
             <div className="mt-3 space-y-2 text-xs">
-              <p className="text-muted-foreground">Chunked read path used: {fileResult.chunkCount} chunk(s)</p>
+              <div className="flex items-center justify-between gap-2">
+                <p className="text-muted-foreground">Chunked read path used: {fileResult.chunkCount} chunk(s)</p>
+                <button
+                  type="button"
+                  onClick={() => void copyValue('file', fileResult.sha256)}
+                  className="btn-cyber btn-ghost btn-sm"
+                  aria-label="Copy SHA-256 hash"
+                >
+                  {copiedId === 'file' ? <Check size={12} className="text-cyber-green" /> : <Copy size={12} />}
+                  {copiedId === 'file' ? 'Copied' : 'Copy SHA-256'}
+                </button>
+              </div>
               <pre className="overflow-auto whitespace-pre-wrap rounded-lg bg-background p-3 font-mono">
 {`SHA-256: ${fileResult.sha256}
 SHA-1 (legacy): ${fileResult.sha1}
@@ -187,12 +240,14 @@ MD5 (legacy): ${fileResult.md5}`}
               </pre>
             </div>
           ) : (
-            <StatePanel
-              compact
-              icon={<ShieldAlert size={18} />}
-              title="No file hash yet"
-              description="Choose a file to compute hashes with progress-friendly chunked reads."
-            />
+            <div className="mt-3">
+              <StatePanel
+                compact
+                icon={<ShieldAlert size={18} />}
+                title="No file hash yet"
+                description="Choose a file to compute hashes with progress-friendly chunked reads."
+              />
+            </div>
           )}
         </div>
       </div>

@@ -28,6 +28,7 @@ export const primaryNavigation: NavigationItem[] = [
 ];
 
 export const secondaryNavigation: NavigationItem[] = [
+  { href: '/watchlist', label: 'Watchlist', icon: 'radar' },
   { href: '/workspaces/file-triage-ioc', label: 'File Triage', icon: 'file' },
   { href: '/workspaces/domain-ip-intelligence', label: 'Domain / IP', icon: 'radar' },
   { href: '/workspaces/secret-scanner', label: 'Secret Scanner', icon: 'scanner' },
@@ -63,6 +64,7 @@ export function pageContext(pathname: string) {
   if (pathname.startsWith('/labs/')) return { section: 'Security Labs', page: securityLabs.find((lab) => lab.id === pathname.split('/')[2])?.name ?? 'Security Labs' };
   if (pathname === '/labs') return { section: 'Console', page: 'Security Labs' };
   if (pathname === '/audit') return { section: 'Console', page: 'Website Audit' };
+  if (pathname === '/watchlist') return { section: 'Console', page: 'Watchlist' };
   if (pathname === '/favorites') return { section: 'Library', page: 'Favorites' };
   if (pathname === '/reports') return { section: 'Library', page: 'Reports' };
   if (pathname === '/history') return { section: 'Library', page: 'History' };

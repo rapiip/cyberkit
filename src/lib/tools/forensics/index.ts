@@ -1,4 +1,4 @@
-import type { ToolDefinition } from '../types';
+import type { Finding, ToolDefinition } from '../types';
 import {
   extractIocsFromText,
   LOCAL_ANALYSIS_MAX_FILE_BYTES,
@@ -18,7 +18,7 @@ function triageSummaryItems(report: Awaited<ReturnType<typeof triageFile>>) {
     { label: 'SHA-256', value: report.hashes.sha256, status: 'info' as const },
     { label: 'SHA-1', value: report.hashes.sha1, status: 'info' as const },
     { label: 'MD5', value: report.hashes.md5, status: 'info' as const },
-    { label: 'Entropy', value: String(report.entropy), status: report.entropy > 5 ? 'warn' as const : 'info' as const },
+    { label: 'Entropy', value: String(report.entropy), status: report.entropy > 7.2 ? 'warn' as const : 'info' as const },
   ];
 }
 
@@ -68,6 +68,20 @@ export const fileSignatureTool: ToolDefinition = {
     context?.onProgress?.({ current: 1, total: 1, label: 'Analyzing file type and signature' });
     const report = await triageFile(file, context?.signal);
     const mismatch = report.mimeMismatch || report.extensionMismatch;
+    const findings: Finding[] = mismatch
+      ? [
+          {
+            id: 'file-type-mismatch',
+            title: 'File extension or declared MIME disagrees with magic bytes',
+            severity: 'medium',
+            confidence: 'high',
+            evidence: `${report.fileName}: declared=${report.declaredMime} (.${report.extension || 'none'}), detected=${report.detectedMime} (.${report.detectedExtension}).`,
+            remediation: 'Inspect the file contents before opening or trusting its claimed file type.',
+            source: 'file-signature',
+            references: ['https://owasp.org/www-community/vulnerabilities/Unrestricted_File_Upload'],
+          },
+        ]
+      : [];
     return {
       success: true,
       summary: mismatch
@@ -76,6 +90,7 @@ export const fileSignatureTool: ToolDefinition = {
       data: { report },
       rawOutput: `File: ${report.fileName}\nDeclared MIME: ${report.declaredMime}\nDetected MIME: ${report.detectedMime}\nExtension: ${report.extension || 'none'}\nDetected Extension: ${report.detectedExtension}\nMagic Bytes: ${report.magicBytes}\nSHA-256: ${report.hashes.sha256}`,
       explanation: 'Detection compares the browser-declared MIME type, the filename extension, and magic-byte inspection via file-type. Mismatches often indicate renaming, malformed uploads, or masquerading content.',
+      findings,
       items: [
         ...triageSummaryItems(report),
         { label: 'Magic Bytes', value: report.magicBytes, status: 'info' as const },
@@ -113,7 +128,7 @@ export const stringExtractorTool: ToolDefinition = {
         { label: 'Printable Strings', value: String(report.printableStrings.length), status: report.printableStrings.length ? 'info' as const : 'pass' as const },
         { label: 'Embedded URLs', value: String(report.embeddedUrls.length), status: report.embeddedUrls.length ? 'warn' as const : 'pass' as const },
         { label: 'IOC Candidates', value: String(report.iocs.length), status: report.iocs.length ? 'warn' as const : 'pass' as const },
-        { label: 'Entropy', value: String(report.entropy), status: report.entropy > 5 ? 'warn' as const : 'info' as const },
+        { label: 'Entropy', value: String(report.entropy), status: report.entropy > 7.2 ? 'warn' as const : 'info' as const },
       ],
     };
   },
@@ -128,7 +143,7 @@ export const iocExtractorTool: ToolDefinition = {
   inputs: [
     { id: 'input', label: 'Text / Logs', type: 'textarea', placeholder: 'Paste logs, alert text, or decoded strings...' },
     { id: 'file', label: 'Optional File', type: 'file', helperText: 'Optional local file. Strings and metadata are scanned locally without upload.' },
-    { id: 'enableEnrichment', label: 'Explicitly allow provider enrichment', type: 'checkbox', defaultValue: false, helperText: 'Disabled by default. When enabled, validated IP, domain, URL, and hash indicators are sent through the CyberKit backend to the configured reputation providers (VirusTotal, AbuseIPDB, URLhaus). Nothing is sent while this is off.' },
+    { id: 'enableEnrichment', label: 'Explicitly allow provider enrichment', type: 'checkbox', defaultValue: false, helperText: 'Disabled by default. When enabled, validated IP, domain, URL, and hash indicators are sent through the CyberKit backend to the configured reputation providers (VirusTotal, AbuseIPDB, URLhaus, AlienVault OTX, GreyNoise). Nothing is sent while this is off.' },
   ],
   execute: async (inputs, context) => {
     const pasted = optionalString(inputs.input).trim();
@@ -215,6 +230,19 @@ export const iocExtractorTool: ToolDefinition = {
           },
         ];
 
+    const findings: Finding[] = (enrichment?.results ?? [])
+      .filter((entry) => entry.verdict === 'malicious' || entry.verdict === 'suspicious')
+      .map((entry) => ({
+        id: `ioc-${entry.type}-${entry.verdict}`,
+        title: `Enriched ${entry.type.toUpperCase()} indicator flagged as ${entry.verdict}`,
+        severity: entry.verdict === 'malicious' ? 'high' : 'medium',
+        confidence: entry.verdict === 'malicious' ? 'medium' : 'low',
+        evidence: `${entry.value} — ${entry.sources.map((s) => `${s.provider}: ${s.verdict}`).join(', ')}`,
+        remediation: 'Correlate flagged indicators against endpoint/network telemetry before containment.',
+        source: 'ioc-extractor',
+        references: entry.sources.map((s) => s.reference).filter((ref): ref is string => Boolean(ref)),
+      }));
+
     return {
       success: true,
       summary: `${deduped.length} IOC candidate(s), ${validCount} validated locally${
@@ -245,8 +273,9 @@ export const iocExtractorTool: ToolDefinition = {
       explanation: enrichment?.performed
         ? 'Extraction and validation ran locally. Because you explicitly allowed enrichment, the validated IP, domain, URL, and hash indicators were sent to the configured reputation providers through the CyberKit backend, which hides your IP from those providers. Verdicts are provider opinions, not proof.'
         : enrichmentRequested
-          ? 'Local extraction and validation completed. Provider enrichment was requested but could not run, so no indicator left the browser.'
+          ? `Local extraction and validation completed. Provider enrichment was requested but did not complete (${enrichment?.reason ?? 'unavailable'}).`
           : 'IOC extraction and validation completed locally. No provider enrichment was requested or performed.',
+      findings,
       items: [
         { label: 'IOC Candidates', value: String(deduped.length), status: deduped.length ? 'warn' as const : 'pass' as const },
         { label: 'Validated', value: String(validCount), status: validCount ? 'pass' as const : 'info' as const },

@@ -48,6 +48,12 @@ export const appPages: AppPage[] = [
     keywords: ['workflows', 'tools', 'catalog', 'index'],
   },
   {
+    href: '/watchlist',
+    name: 'Watchlist',
+    description: 'Track targets over time and re-audit them on a schedule.',
+    keywords: ['watch', 'monitor', 'baseline', 'schedule', 'regression', 'alerts'],
+  },
+  {
     href: '/labs',
     name: 'Security Labs',
     description: 'Practice isolated vulnerability scenarios with simulated targets.',

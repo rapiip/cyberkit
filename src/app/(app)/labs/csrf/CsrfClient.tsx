@@ -2,7 +2,7 @@
 
 import { useEffect, useRef, useState } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
-import { FlaskConical, ArrowLeft, Shield, AlertTriangle, Code, DollarSign, Send } from 'lucide-react';
+import { FlaskConical, ArrowLeft, Shield, AlertTriangle, Code, DollarSign, Send, CheckCircle2 } from 'lucide-react';
 import Link from 'next/link';
 import { LabCompleteBanner, useLabProgress } from '@/components/labs/LabProgress';
 
@@ -22,10 +22,22 @@ export default function CSRFLab() {
   const [balance, setBalance] = useState(5000);
   const [activeTab, setActiveTab] = useState<'interactive' | 'vulnerable' | 'secure'>('interactive');
   const [history, setHistory] = useState<string[]>(['Initial balance credited: $5,000']);
-  const [csrfExploited, setCsrfExploited] = useState(false);
+  const [csrfProtection, setCsrfProtection] = useState(false);
+  const [csrfOutcome, setCsrfOutcome] = useState<'idle' | 'exploited' | 'blocked' | 'empty'>('idle');
+  const [lastDrainedAmount, setLastDrainedAmount] = useState(0);
   const [maliciousActionTriggered, setMaliciousActionTriggered] = useState(false);
   const { completed, markComplete } = useLabProgress(LAB_ID);
   const exploitTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const balanceRef = useRef(balance);
+  const protectionRef = useRef(csrfProtection);
+
+  useEffect(() => {
+    balanceRef.current = balance;
+  }, [balance]);
+
+  useEffect(() => {
+    protectionRef.current = csrfProtection;
+  }, [csrfProtection]);
 
   // Clear the pending simulation so an unmount cannot apply a stale transfer.
   useEffect(
@@ -37,8 +49,8 @@ export default function CSRFLab() {
 
   const handleManualTransfer = (amount: number, recipient: string) => {
     if (balance >= amount) {
-      setBalance(prev => prev - amount);
-      setHistory(prev => [`Transferred $${amountFormat.format(amount)} to ${recipient} (authorized)`, ...prev]);
+      setBalance((prev) => prev - amount);
+      setHistory((prev) => [`Transferred $${amountFormat.format(amount)} to ${recipient} (authorized)`, ...prev]);
     }
   };
 
@@ -46,15 +58,40 @@ export default function CSRFLab() {
   const triggerCSRFExploit = () => {
     if (maliciousActionTriggered) return;
     setMaliciousActionTriggered(true);
+    setCsrfOutcome('idle');
     exploitTimer.current = setTimeout(() => {
       exploitTimer.current = null;
-      if (balance >= 4500) {
-        setBalance(prev => prev - 4500);
-        setHistory(prev => ['CRITICAL: Unauthorized training transfer of $4,500 in CSRF simulation', ...prev]);
-        setCsrfExploited(true);
-        markComplete(LAB_ID);
+      setMaliciousActionTriggered(false);
+
+      if (protectionRef.current) {
+        setHistory((prev) => [
+          'BLOCKED (403): Cross-site transfer rejected — missing anti-CSRF token & SameSite=Strict cookie withheld.',
+          ...prev,
+        ]);
+        setCsrfOutcome('blocked');
+        return;
       }
-    }, 1500);
+
+      const currentBalance = balanceRef.current;
+      if (currentBalance <= 0) {
+        setHistory((prev) => [
+          'INFO: Forged request reached the endpoint, but account balance is already $0. Reset scenario to refill.',
+          ...prev,
+        ]);
+        setCsrfOutcome('empty');
+        return;
+      }
+
+      const drained = Math.min(4500, currentBalance);
+      setBalance((prev) => Math.max(0, prev - drained));
+      setLastDrainedAmount(drained);
+      setHistory((prev) => [
+        `CRITICAL: Unauthorized training transfer of $${amountFormat.format(drained)} in CSRF simulation`,
+        ...prev,
+      ]);
+      setCsrfOutcome('exploited');
+      markComplete(LAB_ID);
+    }, 900);
   };
 
   const resetLab = () => {
@@ -64,7 +101,8 @@ export default function CSRFLab() {
     }
     setBalance(5000);
     setHistory(['Initial balance credited: $5,000']);
-    setCsrfExploited(false);
+    setCsrfOutcome('idle');
+    setLastDrainedAmount(0);
     setMaliciousActionTriggered(false);
   };
 
@@ -86,8 +124,9 @@ export default function CSRFLab() {
       </div>
 
       {/* Tabs */}
-      <div className="flex gap-2 border-b border-border pb-px">
+      <div className="flex flex-wrap gap-2 border-b border-border pb-px">
         <button
+          type="button"
           onClick={() => setActiveTab('interactive')}
           className={`px-4 py-2 text-sm font-medium transition-colors border-b-2 -mb-px ${
             activeTab === 'interactive' ? 'border-[color:var(--accent-border)] text-cyber-cyan' : 'border-transparent text-muted-foreground hover:text-foreground'
@@ -96,6 +135,7 @@ export default function CSRFLab() {
           Interactive Simulation
         </button>
         <button
+          type="button"
           onClick={() => setActiveTab('vulnerable')}
           className={`px-4 py-2 text-sm font-medium transition-colors border-b-2 -mb-px ${
             activeTab === 'vulnerable' ? 'border-cyber-red text-cyber-red' : 'border-transparent text-muted-foreground hover:text-foreground'
@@ -104,6 +144,7 @@ export default function CSRFLab() {
           Vulnerable Concept (Standard Form)
         </button>
         <button
+          type="button"
           onClick={() => setActiveTab('secure')}
           className={`px-4 py-2 text-sm font-medium transition-colors border-b-2 -mb-px ${
             activeTab === 'secure' ? 'border-status-pass text-status-pass' : 'border-transparent text-muted-foreground hover:text-foreground'
@@ -118,6 +159,44 @@ export default function CSRFLab() {
       {/* Interactive Simulation Tab */}
       {activeTab === 'interactive' && (
         <div className="space-y-6">
+          {/* Interactive Defense Toggle */}
+          <div className="glass-card flex flex-wrap items-center justify-between gap-4 p-4">
+            <div className="flex items-start gap-3">
+              <button
+                type="button"
+                role="switch"
+                aria-checked={csrfProtection}
+                aria-label="CSRF Protection"
+                onClick={() => {
+                  setCsrfProtection((current) => !current);
+                  setCsrfOutcome('idle');
+                }}
+                className={`mt-0.5 flex h-5 w-9 shrink-0 items-center rounded-full border transition-colors ${
+                  csrfProtection ? 'border-status-pass/40 bg-status-pass/30' : 'border-status-fail/40 bg-status-fail/30'
+                }`}
+              >
+                <span
+                  className={`h-3.5 w-3.5 rounded-full bg-foreground transition-transform ${
+                    csrfProtection ? 'translate-x-[18px]' : 'translate-x-[3px]'
+                  }`}
+                />
+              </button>
+              <div className="text-xs">
+                <span className="block font-semibold text-foreground">
+                  CSRF Protection (Anti-CSRF Token + SameSite=Strict)
+                </span>
+                <span className="text-muted-foreground">
+                  {csrfProtection
+                    ? 'Active: state-changing transfers require a synchronized CSRF token and reject cross-site cookies.'
+                    : 'Disabled (vulnerable): transfers trust ambient session cookies alone.'}
+                </span>
+              </div>
+            </div>
+            <button type="button" onClick={resetLab} className="btn-cyber btn-ghost btn-sm text-xs">
+              Reset Scenario
+            </button>
+          </div>
+
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
             
             {/* Left Screen: Vulnerable Bank App */}
@@ -141,7 +220,9 @@ export default function CSRFLab() {
                   </div>
                   <div className="text-right">
                     <span className="text-xs text-muted-foreground uppercase font-mono tracking-wider">Authentication</span>
-                    <span className="block text-status-pass text-xs font-semibold mt-1">Session Cookie Active</span>
+                    <span className="block text-status-pass text-xs font-semibold mt-1">
+                      {csrfProtection ? 'SameSite=Strict + CSRF Token' : 'Session Cookie Only'}
+                    </span>
                   </div>
                 </div>
 
@@ -150,16 +231,18 @@ export default function CSRFLab() {
                   <span className="text-xs font-semibold text-muted-foreground uppercase tracking-wider">Quick Transfer</span>
                   <div className="flex gap-2">
                     <button
+                      type="button"
                       onClick={() => handleManualTransfer(500, 'Sister (Family)')}
                       disabled={balance < 500 || maliciousActionTriggered}
-                      className="flex-1 bg-surface-hover hover:bg-muted border border-border rounded-lg py-2 text-xs font-semibold text-foreground transition-colors flex items-center justify-center gap-1"
+                      className="flex-1 bg-surface-hover hover:bg-muted border border-border rounded-lg py-2 text-xs font-semibold text-foreground transition-colors flex items-center justify-center gap-1 disabled:opacity-50"
                     >
                       <Send size={12} /> Transfer $500
                     </button>
                     <button
+                      type="button"
                       onClick={() => handleManualTransfer(100, 'Utility Company')}
                       disabled={balance < 100 || maliciousActionTriggered}
-                      className="flex-1 bg-surface-hover hover:bg-muted border border-border rounded-lg py-2 text-xs font-semibold text-foreground transition-colors flex items-center justify-center gap-1"
+                      className="flex-1 bg-surface-hover hover:bg-muted border border-border rounded-lg py-2 text-xs font-semibold text-foreground transition-colors flex items-center justify-center gap-1 disabled:opacity-50"
                     >
                       <Send size={12} /> Pay Bill $100
                     </button>
@@ -169,12 +252,16 @@ export default function CSRFLab() {
                 {/* Account history */}
                 <div className="space-y-2">
                   <span className="text-xs font-semibold text-muted-foreground uppercase tracking-wider">Activity History</span>
-                  <div className="bg-surface border border-border rounded-lg p-3 max-h-24 overflow-y-auto font-mono text-xs divide-y divide-border">
+                  <div className="bg-surface border border-border rounded-lg p-3 max-h-28 overflow-y-auto font-mono text-xs divide-y divide-border">
                     {history.map((log, idx) => (
                       <div
                         key={idx}
                         className={`py-1 ${
-                          log.startsWith('CRITICAL') ? 'text-status-fail font-semibold' : 'text-muted-foreground'
+                          log.startsWith('CRITICAL')
+                            ? 'text-status-fail font-semibold'
+                            : log.startsWith('BLOCKED')
+                              ? 'text-status-pass font-semibold'
+                              : 'text-muted-foreground'
                         }`}
                       >
                         {log}
@@ -197,9 +284,9 @@ export default function CSRFLab() {
               <div className="p-6 space-y-5 flex-1 flex flex-col justify-between">
                 <div className="space-y-3">
                   <div className="w-12 h-12 bg-status-fail/10 rounded-full flex items-center justify-center border border-status-fail/20 text-status-fail mb-2">
-                    🙀
+                    <AlertTriangle size={20} />
                   </div>
-                  <h3 className="text-md font-semibold text-foreground">Win Free Cash Rewards & Cat Pictures!</h3>
+                  <h3 className="text-md font-semibold text-foreground">Win Free Cash Rewards &amp; Cat Pictures!</h3>
                   <p className="text-xs text-muted-foreground leading-relaxed">
                     Welcome to the cutest kitten blog! We are giving away $1,000 cash prizes to visitors today. Click the button below to see the cutest cat pictures and claim your reward instantly.
                   </p>
@@ -215,15 +302,16 @@ export default function CSRFLab() {
                     </div>
                   ) : (
                     <button
+                      type="button"
                       onClick={triggerCSRFExploit}
                       className="btn-cyber btn-danger w-full text-xs"
                     >
-                      Click here to claim $1,000 Prize & Cats!
+                      Click here to claim $1,000 Prize &amp; Cats!
                     </button>
                   )}
 
                   <div className="p-3 bg-surface border border-border rounded-lg text-xs text-muted-foreground">
-                    <strong>Defensive Insight:</strong> When JohnDoe clicks this button, a vulnerable app would rely only on ambient cookies. The fix is to require a per-request CSRF token and strict cookie policy.
+                    <strong>Defensive Insight:</strong> When JohnDoe clicks this button, a vulnerable app relies only on ambient cookies. Toggle CSRF Protection above to verify how a synchronizer token and SameSite=Strict block the forged request.
                   </div>
                 </div>
               </div>
@@ -232,25 +320,66 @@ export default function CSRFLab() {
           </div>
 
           {/* CSRF simulation results */}
-          <AnimatePresence>
-            {csrfExploited && (
+          <AnimatePresence mode="wait">
+            {csrfOutcome === 'exploited' && (
               <motion.div
+                key="exploited"
                 initial={{ scale: 0.95, opacity: 0, y: 10 }}
                 animate={{ scale: 1, opacity: 1, y: 0 }}
                 exit={{ scale: 0.95, opacity: 0 }}
                 className="bg-status-fail/10 border border-status-fail/25 p-5 rounded-xl flex items-start gap-4"
+                role="status"
                 aria-live="polite"
               >
                 <AlertTriangle size={24} className="text-cyber-red shrink-0 mt-1" />
                 <div className="space-y-2 flex-1">
-                  <div className="flex items-center justify-between">
-                    <strong className="text-sm font-semibold text-status-fail">CSRF Simulation Triggered</strong>
-                    <button onClick={resetLab} className="text-xs text-muted-foreground hover:text-foreground underline font-mono">Reset Scenario</button>
+                  <div className="flex items-center justify-between gap-2">
+                    <strong className="text-sm font-semibold text-status-fail">
+                      CSRF Simulation Triggered (${amountFormat.format(lastDrainedAmount)} transferred)
+                    </strong>
+                    <button type="button" onClick={resetLab} className="text-xs text-muted-foreground hover:text-foreground underline font-mono">
+                      Reset Scenario
+                    </button>
                   </div>
                   <p className="text-xs text-muted-foreground leading-relaxed">
-                    This local simulation shows the CSRF risk: because JohnDoe was authenticated, the browser would automatically include cookies with a state-changing request. Real applications should require anti-CSRF tokens, strict SameSite cookies, and request-origin validation.
+                    Because JohnDoe was authenticated and CSRF protection was disabled, the browser automatically included the session cookie with the cross-site request. Toggle CSRF Protection ON above and retry to see the defense block it with HTTP 403.
                   </p>
                 </div>
+              </motion.div>
+            )}
+            {csrfOutcome === 'blocked' && (
+              <motion.div
+                key="blocked"
+                initial={{ scale: 0.95, opacity: 0, y: 10 }}
+                animate={{ scale: 1, opacity: 1, y: 0 }}
+                exit={{ scale: 0.95, opacity: 0 }}
+                className="bg-status-pass/10 border border-status-pass/25 p-5 rounded-xl flex items-start gap-4"
+                role="status"
+                aria-live="polite"
+              >
+                <CheckCircle2 size={24} className="text-status-pass shrink-0 mt-1" />
+                <div className="space-y-2 flex-1">
+                  <strong className="text-sm font-semibold text-status-pass">
+                    403 Forbidden — Forged Request Blocked
+                  </strong>
+                  <p className="text-xs text-muted-foreground leading-relaxed">
+                    The external page cannot read the user&apos;s per-session anti-CSRF token (protected by Same-Origin Policy), and the browser withheld the SameSite=Strict session cookie. JohnDoe&apos;s balance of ${amountFormat.format(balance)} remained untouched.
+                  </p>
+                </div>
+              </motion.div>
+            )}
+            {csrfOutcome === 'empty' && (
+              <motion.div
+                key="empty"
+                initial={{ scale: 0.95, opacity: 0, y: 10 }}
+                animate={{ scale: 1, opacity: 1, y: 0 }}
+                exit={{ scale: 0.95, opacity: 0 }}
+                className="bg-status-warn/10 border border-status-warn/25 p-4 rounded-xl flex items-center justify-between gap-4 text-xs"
+                role="status"
+                aria-live="polite"
+              >
+                <span className="text-muted-foreground">Account balance is already $0. Reset the scenario to refill the simulated balance.</span>
+                <button type="button" onClick={resetLab} className="btn-cyber btn-ghost btn-sm text-xs">Reset Scenario</button>
               </motion.div>
             )}
           </AnimatePresence>

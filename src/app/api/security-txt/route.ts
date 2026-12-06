@@ -12,6 +12,8 @@ import {
   TIMEOUTS,
 } from '@/lib/server/scanner';
 
+const FORBIDDEN_DIRECTIVE_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
 export async function POST(request: Request) {
   try {
     const body = await parseJsonBody<{ url?: unknown }>(request);
@@ -20,8 +22,6 @@ export async function POST(request: Request) {
     }
 
     const targetUrl = normalizeTargetUrl(body.url);
-    await resolveAndBlockPrivateIp(targetUrl.hostname);
-
     const rate = await consumeRateLimit(request, targetUrl.hostname, {
       endpoint: 'security-txt',
       ipLimit: 40,
@@ -29,6 +29,8 @@ export async function POST(request: Request) {
       windowMs: 60_000,
     });
     if (rate.limited) return rateLimitResponse(rate.retryAfter);
+
+    await resolveAndBlockPrivateIp(targetUrl.hostname);
 
     const base = `${targetUrl.protocol}//${targetUrl.host}`;
     const paths = [
@@ -47,6 +49,7 @@ export async function POST(request: Request) {
             headers: {
               'User-Agent': 'CyberKitSecurityTxtChecker/1.0',
             },
+            maxResponseBytes: 50_000,
           },
           TIMEOUTS.httpMs
         );
@@ -77,14 +80,22 @@ export async function POST(request: Request) {
       });
     }
 
-    const directives: Record<string, string[]> = {};
+    const directiveMap = new Map<string, string[]>();
     foundContent.split('\n').forEach((line) => {
       const match = line.match(/^([A-Za-z0-9_-]+):\s*(.+)$/);
       if (!match) return;
       const key = match[1].toLowerCase();
+      if (FORBIDDEN_DIRECTIVE_KEYS.has(key)) return;
       const value = match[2].trim();
-      directives[key] = [...(directives[key] || []), value];
+      const existing = directiveMap.get(key) ?? [];
+      existing.push(value);
+      directiveMap.set(key, existing);
     });
+
+    const directives = Object.fromEntries(directiveMap.entries());
+    const expiresRaw = directives.expires?.[0];
+    const expiresMs = expiresRaw ? Date.parse(expiresRaw) : Number.NaN;
+    const expired = !Number.isNaN(expiresMs) && expiresMs < Date.now();
 
     return NextResponse.json({
       success: true,
@@ -92,6 +103,7 @@ export async function POST(request: Request) {
       path: foundPath,
       content: foundContent.slice(0, 50000),
       directives,
+      expired,
     });
   } catch (error) {
     return jsonError(error);

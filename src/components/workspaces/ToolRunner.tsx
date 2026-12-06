@@ -16,10 +16,17 @@ import {
 } from 'lucide-react';
 import { useFavoritesStore, useHistoryStore } from '@/lib/store';
 import { useWorkspaceSessionStore } from '@/lib/store/workspace-session';
+import StatusBadge from '@/components/ui/StatusBadge';
 import { createToolResultExport, normalizeToolResult } from '@/lib/tools/result-model';
 import type { ToolMetadata } from '@/lib/tools/metadata';
-import type { ToolExecutionProgress, ToolInput, ToolResult } from '@/lib/tools/types';
+import type { FindingSeverity, ToolExecutionProgress, ToolInput, ToolResult } from '@/lib/tools/types';
 import type { WorkspaceId } from '@/lib/tools/workspaces';
+
+function severityToBadgeStatus(severity: FindingSeverity): 'pass' | 'warn' | 'fail' | 'info' {
+  if (severity === 'critical' || severity === 'high') return 'fail';
+  if (severity === 'medium') return 'warn';
+  return 'info';
+}
 
 interface ToolRunnerProps {
   tool: ToolMetadata;
@@ -33,10 +40,10 @@ interface ToolRunnerProps {
 }
 
 /** Input ids that usually carry the thing being investigated, in priority order. */
-const TARGET_INPUT_IDS = ['url', 'hostname', 'ipOrDomain', 'query', 'cidr', 'ip', 'email', 'hash'];
+const TARGET_INPUT_IDS = ['url', 'hostname', 'ipOrDomain', 'indicator', 'query', 'cidr', 'ip', 'email', 'hash'];
 
-/** Same priority list used by value commands, plus token fields for JWT-style panels. */
-const PREFILL_INPUT_IDS = [...TARGET_INPUT_IDS, 'token'];
+/** Same priority list used by value commands (excludes sensitive secret/token fields). */
+const PREFILL_INPUT_IDS = [...TARGET_INPUT_IDS];
 
 /**
  * Picks the input a deep-linked value belongs in. Tools without any of the
@@ -79,6 +86,7 @@ export default function ToolRunner({ tool, workspaceId, prefillValue }: ToolRunn
   const [running, setRunning] = useState(false);
   const [progress, setProgress] = useState<ToolExecutionProgress | null>(null);
   const [copied, setCopied] = useState(false);
+  const [copiedItemIndex, setCopiedItemIndex] = useState<number | null>(null);
   const [copyError, setCopyError] = useState('');
   const [activeResultTab, setActiveResultTab] = useState<'summary' | 'raw' | 'explanation'>('summary');
   const [dragOverInputId, setDragOverInputId] = useState<string | null>(null);
@@ -330,6 +338,7 @@ export default function ToolRunner({ tool, workspaceId, prefillValue }: ToolRunn
                 fileInputRefs.current[input.id] = element;
               }}
               type="file"
+              tabIndex={-1}
               multiple={input.multiple}
               onChange={(event) => handleFileSelection(input, event.target.files)}
               className="sr-only"
@@ -431,7 +440,14 @@ export default function ToolRunner({ tool, workspaceId, prefillValue }: ToolRunn
             {favorite ? 'Favorited' : 'Favorite'}
           </button>
         </div>
-        <div className="mt-4 space-y-4">
+        <form
+          className="mt-4 space-y-4"
+          noValidate
+          onSubmit={(event) => {
+            event.preventDefault();
+            if (!running) void handleRun();
+          }}
+        >
           {tool.persistHistory === false && (
             <div className="rounded-xl border border-[color:var(--accent-border)] bg-[color:var(--accent-soft)] px-3 py-2 text-xs text-muted-foreground">
               Privacy mode: inputs and results from this panel are not written to history,
@@ -461,7 +477,7 @@ export default function ToolRunner({ tool, workspaceId, prefillValue }: ToolRunn
             </div>
           ))}
           {submitAttempted && Object.keys(validationErrors).length > 0 && (
-            <div className="rounded-xl border border-status-warn/20 bg-status-warn/10 px-3 py-2 text-xs text-status-warn">
+            <div role="alert" className="rounded-xl border border-status-warn/20 bg-status-warn/10 px-3 py-2 text-xs text-status-warn">
               Complete the required fields before running this panel.
             </div>
           )}
@@ -471,8 +487,7 @@ export default function ToolRunner({ tool, workspaceId, prefillValue }: ToolRunn
             missing. Submitting surfaces the per-field errors instead.
           */}
           <button
-            type="button"
-            onClick={handleRun}
+            type="submit"
             disabled={running}
             className="btn-cyber btn-primary btn-lg w-full disabled:cursor-not-allowed disabled:opacity-60"
           >
@@ -517,7 +532,7 @@ export default function ToolRunner({ tool, workspaceId, prefillValue }: ToolRunn
               </div>
             </div>
           )}
-        </div>
+        </form>
       </section>
 
       <section className="glass-card flex min-h-[400px] flex-col p-5" aria-live="polite">
@@ -596,22 +611,82 @@ export default function ToolRunner({ tool, workspaceId, prefillValue }: ToolRunn
 
             <div className="flex-1 overflow-auto">
               {activeResultTab === 'summary' && (
-                <div className="space-y-2">
-                  {result.items?.map((item, index) => (
-                    <div
-                      key={`${index}-${item.label}-${item.value}`}
-                      className="flex items-center justify-between gap-3 rounded-xl border border-border/70 bg-[color:var(--panel-subtle)] px-3 py-2.5 text-sm"
-                    >
-                      <span className="text-muted-foreground">{item.label}</span>
-                      <span className="max-w-[300px] truncate text-right font-mono text-xs" title={item.value}>
-                        {item.value}
-                      </span>
+                <div className="space-y-3">
+                  {result.items?.length ? (
+                    <div className="space-y-2">
+                      {result.items.map((item, index) => (
+                        <div
+                          key={`${index}-${item.label}-${item.value}`}
+                          className="rounded-xl border border-border/70 bg-[color:var(--panel-subtle)] px-3 py-2.5 text-sm"
+                        >
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <span className="flex items-center gap-2 text-muted-foreground">
+                              {item.status && (
+                                <StatusBadge status={item.status} className="text-[10px]" />
+                              )}
+                              <span>{item.label}</span>
+                            </span>
+                            <div className="flex min-w-0 max-w-full items-center gap-1.5">
+                              <span
+                                className="max-w-[280px] truncate text-right font-mono text-xs text-foreground"
+                                title={item.value}
+                              >
+                                {item.value}
+                              </span>
+                              {item.value.length > 24 && (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    void navigator.clipboard.writeText(item.value).then(() => {
+                                      setCopiedItemIndex(index);
+                                      window.setTimeout(() => setCopiedItemIndex((cur) => (cur === index ? null : cur)), 1500);
+                                    });
+                                  }}
+                                  className="shrink-0 rounded p-1 text-muted-foreground hover:text-foreground"
+                                  aria-label={`Copy ${item.label}`}
+                                  title="Copy value"
+                                >
+                                  {copiedItemIndex === index ? <Check size={12} className="text-cyber-green" /> : <Copy size={12} />}
+                                </button>
+                              )}
+                            </div>
+                          </div>
+                          {item.details && (
+                            <p className="mt-1.5 text-xs text-muted-foreground">{item.details}</p>
+                          )}
+                        </div>
+                      ))}
                     </div>
-                  ))}
-                  {!result.items?.length && (
+                  ) : (
                     <pre className="overflow-auto whitespace-pre-wrap rounded-xl border border-border/70 bg-[color:var(--panel-subtle)] p-3 font-mono text-xs text-muted-foreground">
                       {JSON.stringify(result.data, null, 2)}
                     </pre>
+                  )}
+
+                  {result.findings.length > 0 && (
+                    <div className="space-y-2 pt-2">
+                      <p className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
+                        Security Findings ({result.findings.length})
+                      </p>
+                      {result.findings.map((finding, idx) => (
+                        <div
+                          key={`${finding.id}-${idx}`}
+                          className="rounded-xl border border-border/70 bg-[color:var(--panel-subtle)] p-3 text-xs"
+                        >
+                          <div className="flex flex-wrap items-center gap-2">
+                            <StatusBadge
+                              status={severityToBadgeStatus(finding.severity)}
+                              label={finding.severity.toUpperCase()}
+                            />
+                            <span className="font-semibold text-foreground">{finding.title}</span>
+                          </div>
+                          <p className="mt-1.5 text-muted-foreground">{finding.evidence}</p>
+                          <p className="mt-1 text-muted-foreground">
+                            <strong className="text-foreground">Remediation:</strong> {finding.remediation}
+                          </p>
+                        </div>
+                      ))}
+                    </div>
                   )}
                 </div>
               )}

@@ -9,6 +9,7 @@ type StatePanelProps = {
   action?: ReactNode;
   tone?: Tone;
   compact?: boolean;
+  headingAs?: 'h1' | 'h2';
 };
 
 const toneStyles: Record<Tone, { card: string; iconBox: string; role?: string }> = {
@@ -42,8 +43,10 @@ export default function StatePanel({
   action,
   tone = 'neutral',
   compact = false,
+  headingAs = 'h2',
 }: StatePanelProps) {
   const styles = toneStyles[tone];
+  const Heading = headingAs;
   return (
     <div
       className={`glass-card ${compact ? 'flex items-start gap-3 p-4' : 'p-10 text-center'} ${styles.card}`}
@@ -56,7 +59,7 @@ export default function StatePanel({
         {icon}
       </div>
       <div className="min-w-0">
-        <h2 className="text-base font-semibold text-foreground">{title}</h2>
+        <Heading className="text-base font-semibold text-foreground">{title}</Heading>
         <p className={`mt-1 text-sm text-muted-foreground ${compact ? 'break-words' : 'mx-auto max-w-md'}`}>{description}</p>
         {action && <div className={compact ? 'mt-2' : 'mt-4'}>{action}</div>}
       </div>

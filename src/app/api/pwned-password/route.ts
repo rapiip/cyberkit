@@ -74,6 +74,7 @@ export async function POST(request: Request) {
         hashPrefix,
         range,
         matches: range,
+        suffixCount: range.length,
         count: range.reduce((total, match) => total + match.count, 0),
       },
       {

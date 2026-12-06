@@ -1,7 +1,7 @@
 'use client';
 
 import { useEffect, useMemo, useState, useSyncExternalStore } from 'react';
-import { ArrowDown, ArrowUp, Plus, RotateCcw, Save, Trash2, WandSparkles } from 'lucide-react';
+import { ArrowDown, ArrowLeftRight, ArrowUp, Check, Copy, Plus, RotateCcw, Save, Trash2, WandSparkles } from 'lucide-react';
 import StatePanel from '@/components/ui/StatePanel';
 import {
   executeTransformPipelineWithEncodings,
@@ -81,6 +81,7 @@ export default function TransformationPipeline({ workspaceId }: TransformationPi
   const [result, setResult] = useState<{ output: string; history: Array<{ step: TransformStep; output: string }> } | null>(null);
   const [error, setError] = useState('');
   const [running, setRunning] = useState(false);
+  const [copiedOutput, setCopiedOutput] = useState(false);
   const [saveOpen, setSaveOpen] = useState(false);
   const [recipeName, setRecipeName] = useState('');
 
@@ -88,6 +89,10 @@ export default function TransformationPipeline({ workspaceId }: TransformationPi
     const allowed = workspaceId === 'data-transformation' ? dataTransformationOperations : ctfOperations;
     return listTransformOperations().filter((operation) => allowed.has(operation.id));
   }, [workspaceId]);
+
+  const effectiveSelectedOperation: TransformOperationId = operations.some((op) => op.id === selectedOperation)
+    ? selectedOperation
+    : operations[0]?.id ?? 'base64-decode';
 
   // Recipes are an external store, so they are read with useSyncExternalStore:
   // hydration matches the prerendered markup, then the stored list appears.
@@ -160,6 +165,22 @@ export default function TransformationPipeline({ workspaceId }: TransformationPi
     );
     setRecipeName('');
     setSaveOpen(false);
+  };
+
+  const deleteRecipe = (recipeId: string) => {
+    const nextRecipes = recipes.filter((recipe) => recipe.id !== recipeId);
+    writePipelineRecipes(workspaceId, nextRecipes);
+  };
+
+  const copyOutput = async () => {
+    if (!result?.output) return;
+    try {
+      await navigator.clipboard.writeText(result.output);
+      setCopiedOutput(true);
+      window.setTimeout(() => setCopiedOutput(false), 1500);
+    } catch {
+      // Ignore clipboard denial.
+    }
   };
 
   return (
@@ -243,8 +264,9 @@ export default function TransformationPipeline({ workspaceId }: TransformationPi
 
           <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
             <div>
-              <label className="mb-1.5 block text-xs text-muted-foreground">Input encoding</label>
+              <label htmlFor="pipeline-input-encoding" className="mb-1.5 block text-xs text-muted-foreground">Input encoding</label>
               <select
+                id="pipeline-input-encoding"
                 value={inputEncoding}
                 onChange={(event) => setInputEncoding(event.target.value as TransformEncoding)}
                 className="input-cyber text-sm"
@@ -257,8 +279,9 @@ export default function TransformationPipeline({ workspaceId }: TransformationPi
               </select>
             </div>
             <div>
-              <label className="mb-1.5 block text-xs text-muted-foreground">Output encoding</label>
+              <label htmlFor="pipeline-output-encoding" className="mb-1.5 block text-xs text-muted-foreground">Output encoding</label>
               <select
+                id="pipeline-output-encoding"
                 value={outputEncoding}
                 onChange={(event) => setOutputEncoding(event.target.value as TransformEncoding)}
                 className="input-cyber text-sm"
@@ -293,9 +316,10 @@ export default function TransformationPipeline({ workspaceId }: TransformationPi
           <div className="rounded-lg border border-border bg-surface p-3">
             <div className="flex flex-wrap items-end gap-3">
               <div className="min-w-0 flex-1">
-                <label className="mb-1.5 block text-xs text-muted-foreground">Add step</label>
+                <label htmlFor="pipeline-add-step" className="mb-1.5 block text-xs text-muted-foreground">Add step</label>
                 <select
-                  value={selectedOperation}
+                  id="pipeline-add-step"
+                  value={effectiveSelectedOperation}
                   onChange={(event) => setSelectedOperation(event.target.value as TransformOperationId)}
                   className="input-cyber text-sm"
                 >
@@ -308,7 +332,7 @@ export default function TransformationPipeline({ workspaceId }: TransformationPi
               </div>
               <button
                 type="button"
-                onClick={() => pushHistory([...steps, createStep(selectedOperation)])}
+                onClick={() => pushHistory([...steps, createStep(effectiveSelectedOperation)])}
                 className="btn-cyber btn-secondary btn-sm"
               >
                 <Plus size={14} /> Add
@@ -348,24 +372,26 @@ export default function TransformationPipeline({ workspaceId }: TransformationPi
                     <div className="flex gap-2">
                       <button
                         type="button"
+                        disabled={index === 0}
                         onClick={() => index > 0 && pushHistory(steps.map((item, itemIndex, list) => {
                           if (itemIndex === index) return list[index - 1];
                           if (itemIndex === index - 1) return list[index];
                           return item;
                         }))}
-                        className="btn-cyber btn-ghost btn-sm"
+                        className="btn-cyber btn-ghost btn-sm disabled:opacity-40"
                         aria-label={`Move step ${index + 1} up`}
                       >
                         <ArrowUp size={14} />
                       </button>
                       <button
                         type="button"
+                        disabled={index === steps.length - 1}
                         onClick={() => index < steps.length - 1 && pushHistory(steps.map((item, itemIndex, list) => {
                           if (itemIndex === index) return list[index + 1];
                           if (itemIndex === index + 1) return list[index];
                           return item;
                         }))}
-                        className="btn-cyber btn-ghost btn-sm"
+                        className="btn-cyber btn-ghost btn-sm disabled:opacity-40"
                         aria-label={`Move step ${index + 1} down`}
                       >
                         <ArrowDown size={14} />
@@ -388,10 +414,11 @@ export default function TransformationPipeline({ workspaceId }: TransformationPi
                         id={`caesar-shift-${step.id}`}
                         type="number"
                         className="input-cyber text-sm"
-                        value={step.options?.shift ?? 3}
-                        onChange={(event) =>
-                          updateStepOptions(step.id, { shift: Number(event.target.value) || 3 })
-                        }
+                        value={step.options?.shift ?? ''}
+                        onChange={(event) => {
+                          const raw = event.target.value;
+                          updateStepOptions(step.id, { shift: raw === '' ? undefined : Number(raw) });
+                        }}
                       />
                     </div>
                   )}
@@ -411,8 +438,9 @@ export default function TransformationPipeline({ workspaceId }: TransformationPi
                         />
                       </div>
                       <div>
-                        <label className="mb-1.5 block text-xs text-muted-foreground">Input format</label>
+                        <label htmlFor={`xor-input-format-${step.id}`} className="mb-1.5 block text-xs text-muted-foreground">Input format</label>
                         <select
+                          id={`xor-input-format-${step.id}`}
                           className="input-cyber text-sm"
                           value={step.options?.xorInputFormat ?? 'text'}
                           onChange={(event) =>
@@ -435,9 +463,35 @@ export default function TransformationPipeline({ workspaceId }: TransformationPi
 
         <div className="space-y-4">
           <div className="rounded-lg border border-border bg-surface p-4">
-            <p className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">Output</p>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <p className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">Output</p>
+              {result?.output && (
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => void copyOutput()}
+                    className="btn-cyber btn-ghost btn-sm"
+                    aria-label="Copy pipeline output"
+                  >
+                    {copiedOutput ? <Check size={12} className="text-cyber-green" /> : <Copy size={12} />}
+                    {copiedOutput ? 'Copied' : 'Copy'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setInput(result.output);
+                      setInputEncoding(outputEncoding);
+                    }}
+                    className="btn-cyber btn-ghost btn-sm"
+                    aria-label="Use output as input"
+                  >
+                    <ArrowLeftRight size={12} /> Use as input
+                  </button>
+                </div>
+              )}
+            </div>
             {error ? (
-              <p className="mt-3 text-sm text-status-fail">{error}</p>
+              <p role="alert" className="mt-3 text-sm text-status-fail">{error}</p>
             ) : (
               <pre className="mt-3 max-h-[260px] overflow-auto whitespace-pre-wrap font-mono text-xs">
                 {result?.output || 'Run the pipeline to compute output.'}
@@ -468,20 +522,30 @@ export default function TransformationPipeline({ workspaceId }: TransformationPi
                     <p className="text-sm">{recipe.name}</p>
                     <p className="text-xs text-muted-foreground">{recipe.steps.length} step(s)</p>
                   </div>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setHistory((current) => [...current.slice(-19), steps]);
-                      setSteps(recipe.steps.map((step) => ({
-                        ...step,
-                        id: crypto.randomUUID(),
-                        options: { ...createStep(step.operationId).options, ...step.options },
-                      })));
-                    }}
-                    className="btn-cyber btn-ghost btn-sm"
-                  >
-                    Load
-                  </button>
+                  <div className="flex items-center gap-1">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setHistory((current) => [...current.slice(-19), steps]);
+                        setSteps(recipe.steps.map((step) => ({
+                          ...step,
+                          id: crypto.randomUUID(),
+                          options: { ...createStep(step.operationId).options, ...step.options },
+                        })));
+                      }}
+                      className="btn-cyber btn-ghost btn-sm"
+                    >
+                      Load
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => deleteRecipe(recipe.id)}
+                      className="btn-cyber btn-ghost btn-sm text-muted-foreground hover:text-cyber-red"
+                      aria-label={`Delete recipe ${recipe.name}`}
+                    >
+                      <Trash2 size={13} />
+                    </button>
+                  </div>
                 </div>
               )) : (
                 <p className="text-sm text-muted-foreground">No saved recipes for this workspace.</p>

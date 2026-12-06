@@ -29,6 +29,41 @@ export function errorResult(error: unknown, fallback = 'Tool execution failed') 
   return { success: false, summary: message, data: {}, rawOutput: `Error: ${message}` };
 }
 
-export function hasNestedQuantifier(pattern: string) {
-  return /(\([^)]*[+*][^)]*\)|\[[^\]]+\])[+*{]/.test(pattern) || /([+*}])\s*[+*{]/.test(pattern);
+export function hasNestedQuantifier(pattern: string): boolean {
+  // Strip escaped characters so literal \( or \+ are not treated as metacharacters.
+  const unescaped = pattern.replace(/\\./g, 'a');
+  // Strip character classes [...] to prevent false positives on [a-z]+ or [0-9]{1,3}.
+  const withoutClasses = unescaped.replace(/\[[^\]]*\]/g, 'a');
+
+  // Adjacent quantifiers such as a++ or a+* (excluding non-greedy modifier ?).
+  if (/(?:[+*]|\{\d+(?:,\d*)?\})\s*(?:[+*]|\{\d+(?:,\d*)?\})/.test(withoutClasses)) {
+    return true;
+  }
+
+  // Group containing a quantifier and itself quantified, e.g. (a+)+, ([a-z]+)+, (?:a*)*
+  if (/\([^()]*(?:[+*]|\{\d+,?\d*\})[^()]*\)\s*(?:[+*]|\{\d+,?\d*\})/.test(withoutClasses)) {
+    return true;
+  }
+
+  // Doubly nested quantified group, e.g. ((a+))+
+  if (/\([^()]*\([^()]*(?:[+*]|\{\d+,?\d*\})[^()]*\)[^()]*\)\s*(?:[+*]|\{\d+,?\d*\})/.test(withoutClasses)) {
+    return true;
+  }
+
+  // Quantified alternation with overlapping/ambiguous branches, e.g. (a|aa)+ or (.|a)+
+  const altRegex = /\((?:\?:)?([^()|]+(?:\|[^()|]+)+)\)\s*(?:[+*]|\{\d+,?\d*\})/g;
+  let match: RegExpExecArray | null;
+  while ((match = altRegex.exec(withoutClasses)) !== null) {
+    const branches = match[1].split('|').map((branch) => branch.trim());
+    if (branches.some((branch) => branch === '' || branch.includes('.'))) return true;
+    for (let i = 0; i < branches.length; i += 1) {
+      for (let j = i + 1; j < branches.length; j += 1) {
+        if (branches[i].startsWith(branches[j]) || branches[j].startsWith(branches[i])) {
+          return true;
+        }
+      }
+    }
+  }
+
+  return false;
 }

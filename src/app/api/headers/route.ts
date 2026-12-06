@@ -66,6 +66,30 @@ function recommendationFor(key: string, name: string) {
   return `Enable the ${name} header to strengthen security.`;
 }
 
+function validateHeaderValue(key: string, value: string | null): { valid: boolean; warning?: string } {
+  if (!value) return { valid: false };
+  const trimmed = value.trim();
+  if (key === 'x-content-type-options') {
+    return trimmed.toLowerCase() === 'nosniff'
+      ? { valid: true }
+      : { valid: false, warning: `Expected "nosniff", got "${trimmed}".` };
+  }
+  if (key === 'x-frame-options') {
+    const upper = trimmed.toUpperCase();
+    return upper === 'DENY' || upper === 'SAMEORIGIN'
+      ? { valid: true }
+      : { valid: false, warning: `Expected "DENY" or "SAMEORIGIN", got "${trimmed}".` };
+  }
+  if (key === 'strict-transport-security') {
+    const match = /max-age\s*=\s*(\d+)/i.exec(trimmed);
+    const maxAge = match ? Number(match[1]) : 0;
+    return maxAge > 0
+      ? { valid: true }
+      : { valid: false, warning: 'HSTS max-age is missing or zero.' };
+  }
+  return { valid: true };
+}
+
 export async function POST(request: Request) {
   try {
     const body = await parseJsonBody<{ url?: unknown }>(request);
@@ -74,8 +98,6 @@ export async function POST(request: Request) {
     }
 
     const targetUrl = normalizeTargetUrl(body.url);
-    await resolveAndBlockPrivateIp(targetUrl.hostname);
-
     const rate = await consumeRateLimit(request, targetUrl.hostname, {
       endpoint: 'headers',
       ipLimit: 40,
@@ -83,6 +105,8 @@ export async function POST(request: Request) {
       windowMs: 60_000,
     });
     if (rate.limited) return rateLimitResponse(rate.retryAfter);
+
+    await resolveAndBlockPrivateIp(targetUrl.hostname);
 
     const response = await fetchPublicHttp(
       targetUrl,
@@ -98,20 +122,25 @@ export async function POST(request: Request) {
 
     const headers: Record<string, string> = {};
     response.headers.forEach((value, key) => {
-      headers[key.toLowerCase()] = value;
+      const lower = key.toLowerCase();
+      if (lower !== '__proto__' && lower !== 'constructor' && lower !== 'prototype') {
+        headers[lower] = value;
+      }
     });
 
     const analysis = securityHeaders.map((header) => {
       const value = headers[header.key] || null;
-      const isPresent = Boolean(value);
+      const validation = validateHeaderValue(header.key, value);
+      const isPresent = Boolean(value) && validation.valid;
       return {
         name: header.name,
         key: header.key,
         isPresent,
+        isValid: validation.valid,
         value,
         description: header.description,
         severity: header.severity,
-        recommendation: isPresent ? '' : recommendationFor(header.key, header.name),
+        recommendation: isPresent ? '' : validation.warning || recommendationFor(header.key, header.name),
       };
     });
 

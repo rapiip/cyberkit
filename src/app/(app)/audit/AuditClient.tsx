@@ -1,11 +1,35 @@
 'use client';
 
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { motion } from 'framer-motion';
-import { Shield, Play, Check, X, AlertTriangle, Globe, FileDown, Info, OctagonAlert, CircleAlert, Circle, ArrowDown } from 'lucide-react';
+import {
+  AlertTriangle,
+  ArrowDown,
+  Check,
+  Circle,
+  CircleAlert,
+  FileDown,
+  Globe,
+  Info,
+  OctagonAlert,
+  Play,
+  Shield,
+  X,
+} from 'lucide-react';
 import { useReportsStore } from '@/lib/store';
 import { exportAuditToPDF } from '@/lib/utils/export';
 import StatusBadge from '@/components/ui/StatusBadge';
+import FindingTriage from '@/components/audit/FindingTriage';
+import AuditSharePanel from '@/components/audit/AuditSharePanel';
+import {
+  AuditPostureDetails,
+  type CorsProbe,
+  type DnsPosture,
+  type ResourceInventory,
+  type TlsPayload,
+} from '@/components/audit/AuditPostureDetails';
+import { AuditSnapshotDiff, type SnapshotDiff } from '@/components/audit/AuditSnapshotDiff';
+import { useTriageStore } from '@/lib/triage';
 
 function getErrorMessage(error: unknown) {
   return error instanceof Error ? error.message : 'API connection failed. Please try again.';
@@ -68,25 +92,6 @@ interface AuditComparison {
   resolved?: Array<{ id: string; title?: string }>;
 }
 
-interface CorsProbe {
-  origin: string;
-  status: number;
-  allowOrigin: string | null;
-  allowCredentials: boolean;
-  vary: string | null;
-}
-
-/** TLS fields whose value changed between the baseline and the current run. */
-function tlsDiffRows(diff: SnapshotDiff) {
-  const tls = diff.tls;
-  if (!tls) return [];
-  return [
-    { label: 'Protocol', before: tls.protocol?.before ?? null, after: tls.protocol?.after ?? null },
-    { label: 'Cipher', before: tls.cipher?.before ?? null, after: tls.cipher?.after ?? null },
-    { label: 'Valid until', before: tls.validTo?.before ?? null, after: tls.validTo?.after ?? null },
-  ].filter((row) => row.before !== row.after);
-}
-
 interface AuditScoring {
   model: string;
   maxScore: number;
@@ -112,72 +117,12 @@ interface SupportFiles {
   changePassword?: { status: number; found: boolean };
 }
 
-interface ResourceInventory {
-  origins: string[];
-  iframes: string[];
-  scripts: string[];
-  stylesheets: string[];
-  images: string[];
-  forms: string[];
-  sri: { covered: number; eligible: number };
-}
-
 interface StandardsFile {
   key: string;
   url: string;
   status: number;
   found: boolean;
   valid: boolean | null;
-}
-
-interface DnsPosture {
-  spf: string[];
-  dmarc: string | null;
-  mx: string[];
-  caa: Array<{ issue?: string; issuewild?: string }>;
-  dnssec: string;
-}
-
-interface TlsDetails {
-  keyType?: string;
-  bits: number | null;
-  minimumKeyBits?: number | null;
-  signatureAlgorithm: string | null;
-  subjectAltNames: string[];
-  hostnameCovered: boolean | null;
-  hostnameError?: string | null;
-  ocspStapled: boolean;
-  ocspStatus?: 'stapled' | 'not-stapled' | 'unavailable';
-  ocspUrls?: string[];
-  isSelfSigned: boolean;
-  daysRemaining: number | null;
-  weakProtocol: boolean;
-  weakCipher: boolean;
-  weakKey: boolean;
-}
-
-interface TlsPayload {
-  protocol: string;
-  cipher: { name?: string; standardName?: string } | null;
-  issuer: string;
-  subject: string;
-  validTo: string;
-  details?: TlsDetails | null;
-}
-
-interface SnapshotDiff {
-  headerChanges: Array<{ header: string; before: string | null; after: string | null }>;
-  cspChanges: Array<{ directive: string; before: string | null; after: string | null }>;
-  redirectChanged: boolean;
-  redirects: { before: string[]; after: string[] };
-  tls?: {
-    protocol: { before: string | null; after: string | null };
-    cipher: { before: string | null; after: string | null };
-    validTo: { before: string | null; after: string | null };
-  };
-  newOrigins: string[];
-  removedOrigins: string[];
-  supportFiles: Array<{ key: string; beforeStatus: number | null; afterStatus: number; changed: boolean }>;
 }
 
 interface BaselineSnapshot {
@@ -198,6 +143,27 @@ function scoreTone(score: number) {
   return 'risk';
 }
 
+const AUDIT_CHECK_LIST = [
+  'URL Validation',
+  'HTTPS Check',
+  'SSL/TLS Certificate',
+  'Content Security Policy (CSP)',
+  'HSTS Check',
+  'X-Frame-Options',
+  'X-Content-Type-Options',
+  'Referrer Policy',
+  'CORS Policy Check',
+  'Cookie Security Check',
+  'robots.txt presence',
+];
+
+const DEEP_CHECK_NAMES = [
+  'DNS Mail Posture (SPF/DMARC)',
+  'TLS Certificate Details',
+  'Resource Origin Inventory',
+  'Standards Files',
+];
+
 export default function AuditPage() {
   const [url, setUrl] = useState('');
   const [running, setRunning] = useState(false);
@@ -211,6 +177,7 @@ export default function AuditPage() {
   const [auditReport, setAuditReport] = useState('');
   const [auditedTarget, setAuditedTarget] = useState('');
   const [findings, setFindings] = useState<AuditFinding[]>([]);
+  const [severityFilter, setSeverityFilter] = useState<'all' | AuditFinding['severity']>('all');
   const [comparison, setComparison] = useState<AuditComparison | null>(null);
   const [scoring, setScoring] = useState<AuditScoring | null>(null);
   const [redirectChain, setRedirectChain] = useState<RedirectHop[]>([]);
@@ -223,30 +190,18 @@ export default function AuditPage() {
   const [snapshotDiff, setSnapshotDiff] = useState<SnapshotDiff | null>(null);
   const [standardsFiles, setStandardsFiles] = useState<StandardsFile[]>([]);
   const [corsProbes, setCorsProbes] = useState<CorsProbe[]>([]);
+  const abortControllerRef = useRef<AbortController | null>(null);
   const { addReport } = useReportsStore();
 
-
-  const auditCheckList = [
-    'URL Validation',
-    'HTTPS Check',
-    'SSL/TLS Certificate',
-    'Content Security Policy (CSP)',
-    'HSTS Check',
-    'X-Frame-Options',
-    'X-Content-Type-Options',
-    'Referrer Policy',
-    'CORS Policy Check',
-    'Cookie Security Check',
-    'robots.txt presence',
-  ];
-
-  const deepCheckNames = [
-    'DNS Mail Posture (SPF/DMARC)',
-    'TLS Certificate Details',
-    'Resource Origin Inventory',
-    'Standards Files',
-  ];
-
+  useEffect(() => {
+    useTriageStore.getState().loadFromStorage();
+    const initialUrl = new URLSearchParams(window.location.search).get('url');
+    const rafId = initialUrl ? window.requestAnimationFrame(() => setUrl(initialUrl)) : null;
+    return () => {
+      if (rafId !== null) window.cancelAnimationFrame(rafId);
+      abortControllerRef.current?.abort();
+    };
+  }, []);
 
   const runAudit = async () => {
     if (!url.trim()) return;
@@ -257,6 +212,7 @@ export default function AuditPage() {
     setGrade('');
     setChecks([]);
     setFindings([]);
+    setSeverityFilter('all');
     setComparison(null);
     setScoring(null);
     setRedirectChain([]);
@@ -277,27 +233,18 @@ export default function AuditPage() {
     }
 
     setRunning(true);
+    const expectedChecks = scanDepth === 'deep' ? [...AUDIT_CHECK_LIST, ...DEEP_CHECK_NAMES] : AUDIT_CHECK_LIST;
+    setChecks(expectedChecks.map((name, index) => ({ name, status: index === 0 ? 'running' : 'pending', message: '' })));
 
-    const expectedChecks = scanDepth === 'deep' ? [...auditCheckList, ...deepCheckNames] : auditCheckList;
-
-    // Initialize UI checks to pending
-    const initialChecks: AuditCheck[] = expectedChecks.map((name) => ({
-      name,
-      status: 'pending',
-      message: '',
-    }));
-    setChecks(initialChecks);
-
+    abortControllerRef.current?.abort();
     const controller = new AbortController();
+    abortControllerRef.current = controller;
     const timeoutId = window.setTimeout(() => controller.abort(), scanDepth === 'deep' ? 25_000 : 12_000);
 
     try {
-      // 1. Fire real parallel audits on Next.js backend
       const response = await fetch('/api/audit', {
         method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-        },
+        headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           url: targetUrl,
           baseline: baseline ?? undefined,
@@ -336,7 +283,6 @@ export default function AuditPage() {
       }
 
       const realChecks: AuditCheck[] = resData.checks || [];
-
       const resolvedChecks = expectedChecks.map((name) => {
         const matchedReal = realChecks.find((rc) => rc.name === name);
         return matchedReal ?? {
@@ -378,7 +324,6 @@ export default function AuditPage() {
         supportFiles: resData.supportFiles ?? {},
       });
 
-      // 3. Compile high-quality, professional Markdown Report
       const passedCount = realChecks.filter((c) => c.status === 'pass').length;
       const warnCount = realChecks.filter((c) => c.status === 'warn').length;
       const failedCount = realChecks.filter((c) => c.status === 'fail' || c.status === 'error').length;
@@ -392,14 +337,13 @@ export default function AuditPage() {
 ---
 
 ## Executive Summary
-This professional vulnerability audit was generated by CyberKit Security. The scan evaluated active server protocols, TLS properties, and HTTP response headers to gauge exposure to XSS, Clickjacking, and Session Hijacking.
+This vulnerability audit was generated by CyberKit Security. The scan evaluated active server protocols, TLS properties, and HTTP response headers to gauge exposure to XSS, Clickjacking, and Session Hijacking.
 
 * **Passed Verifications**: ${passedCount}
 * **Warnings / Recommendations**: ${warnCount}
 * **Vulnerabilities / Failures**: ${failedCount}
 * **Scan Depth**: ${resData.scanDepth === 'deep' ? 'Deep (passive HTML, CSP, TLS expiry, CORS reflection, standards files)' : 'Standard'}
 * **Scoring Model**: ${resData.scoring?.model || 'weighted-subtractive-v1'}
-${resData.comparison ? `* **Score Delta vs Baseline**: ${resData.comparison.scoreDelta === null ? 'n/a' : `${resData.comparison.scoreDelta >= 0 ? '+' : ''}${resData.comparison.scoreDelta}`}\n* **Introduced Findings**: ${resData.comparison.introducedCount}\n* **Resolved Findings**: ${resData.comparison.resolvedCount}\n* **Regression Detected**: ${resData.comparison.comparable ? (resData.comparison.regression ? 'Yes' : 'No') : `Not comparable (${resData.comparison.reason || 'baseline mismatch'})`}` : ''}
 
 ---
 
@@ -428,47 +372,9 @@ ${(resData.findings || [])
   )
   .join('\n') || 'No weighted findings were generated.'}
 
-${resData.dnsPosture ? `## DNS Posture
-* **SPF**: ${resData.dnsPosture.spf.join(' | ') || 'missing'}
-* **DMARC**: ${resData.dnsPosture.dmarc || 'missing'}
-* **MX**: ${resData.dnsPosture.mx.join(', ') || 'none'}
-* **CAA**: ${resData.dnsPosture.caa.map((entry) => entry.issue || entry.issuewild || 'unknown').join(', ') || 'none'}
-* **DNSSEC**: ${resData.dnsPosture.dnssec}
-` : ''}
-${resData.tls?.details ? `## TLS Detail
-* **Protocol**: ${resData.tls.protocol}
-* **Cipher**: ${resData.tls.cipher?.name || resData.tls.cipher?.standardName || 'unknown'}
-* **Key size**: ${resData.tls.details.bits ?? 'unknown'} bits${resData.tls.details.keyType ? ` (${resData.tls.details.keyType}${resData.tls.details.minimumKeyBits ? `, min ${resData.tls.details.minimumKeyBits}` : ''})` : ''}
-* **Signature**: ${resData.tls.details.signatureAlgorithm || 'unknown'}
-* **Hostname covered**: ${resData.tls.details.hostnameCovered === null ? `unknown (${resData.tls.details.hostnameError || 'not evaluated'})` : resData.tls.details.hostnameCovered ? 'yes' : 'no'}
-* **OCSP stapling**: ${resData.tls.details.ocspStatus || (resData.tls.details.ocspStapled ? 'stapled' : 'not-stapled')}
-* **Days until expiry**: ${resData.tls.details.daysRemaining ?? 'unknown'}
-` : ''}
-${resData.resourceInventory && resData.resourceInventory.origins.length ? `## External Origins
-${resData.resourceInventory.origins.map((origin) => `* ${origin}`).join('\n')}
-` : ''}
-${resData.standardsFiles && resData.standardsFiles.length ? `## Optional Standards Files
-${resData.standardsFiles.map((entry) => `* ${entry.key}: ${entry.found ? `HTTP ${entry.status}${entry.valid === false ? ' (invalid JSON)' : entry.valid ? ' (parsed)' : ''}` : 'absent'}`).join('\n')}
-` : ''}
-${resData.corsProbes && resData.corsProbes.length ? `## CORS Reflection Probes
-${resData.corsProbes.map((probe) => `* \`${probe.origin}\`: preflight ${probe.status || 'error'} · ACAO ${probe.allowOrigin || 'absent'}${probe.allowCredentials ? ' · credentials allowed' : ''}`).join('\n')}
-` : ''}
-${resData.snapshotDiff ? `## Snapshot Diff
-* **Header changes**: ${resData.snapshotDiff.headerChanges.length}
-* **CSP directive changes**: ${resData.snapshotDiff.cspChanges.length}
-* **Redirect chain changed**: ${resData.snapshotDiff.redirectChanged ? 'yes' : 'no'}${resData.snapshotDiff.redirectChanged ? ` (before: ${resData.snapshotDiff.redirects.before.join(' -> ') || 'none'}; after: ${resData.snapshotDiff.redirects.after.join(' -> ') || 'none'})` : ''}
-* **TLS protocol**: ${resData.snapshotDiff.tls?.protocol.before ?? 'unknown'} -> ${resData.snapshotDiff.tls?.protocol.after ?? 'unknown'}
-* **TLS cipher**: ${resData.snapshotDiff.tls?.cipher.before ?? 'unknown'} -> ${resData.snapshotDiff.tls?.cipher.after ?? 'unknown'}
-* **TLS valid until**: ${resData.snapshotDiff.tls?.validTo.before ?? 'unknown'} -> ${resData.snapshotDiff.tls?.validTo.after ?? 'unknown'}
-* **New external origins**: ${resData.snapshotDiff.newOrigins.join(', ') || 'none'}
-* **Removed external origins**: ${resData.snapshotDiff.removedOrigins.join(', ') || 'none'}
-* **Standards file changes**: ${resData.snapshotDiff.supportFiles.filter((entry) => entry.changed).map((entry) => `${entry.key} ${entry.beforeStatus ?? 'absent'} -> ${entry.afterStatus}`).join(', ') || 'none'}
-` : ''}
-
 ---
-*Disclaimer: This report was compiled by automated checks. Implement parameters carefully in staging before pushing changes to production.*`;
+*Disclaimer: This report was compiled by automated checks. Validate changes in staging before pushing to production.*`;
 
-      // Save report to Zustand Reports Store (persisted to localStorage)
       addReport({
         title: `Audit: ${resData.hostname || targetUrl}`,
         target: targetUrl,
@@ -479,8 +385,6 @@ ${resData.snapshotDiff ? `## Snapshot Diff
 
       setAuditReport(reportContent);
       setAuditedTarget(resData.url || targetUrl);
-
-
     } catch (err: unknown) {
       if (err instanceof DOMException && err.name === 'AbortError') {
         setErrorCode('CLIENT_TIMEOUT');
@@ -505,6 +409,9 @@ ${resData.snapshotDiff ? `## Snapshot Diff
       );
     } finally {
       window.clearTimeout(timeoutId);
+      if (abortControllerRef.current === controller) {
+        abortControllerRef.current = null;
+      }
       setRunning(false);
     }
   };
@@ -512,18 +419,18 @@ ${resData.snapshotDiff ? `## Snapshot Diff
   const statusIcon = (status: AuditCheck['status']) => {
     switch (status) {
       case 'pass':
-        return <Check size={16} className="text-status-pass" />;
+        return <Check size={16} className="text-status-pass" aria-hidden="true" />;
       case 'error':
       case 'fail':
-        return <X size={16} className="text-status-fail" />;
+        return <X size={16} className="text-status-fail" aria-hidden="true" />;
       case 'warn':
-        return <AlertTriangle size={16} className="text-status-warn" />;
+        return <AlertTriangle size={16} className="text-status-warn" aria-hidden="true" />;
       case 'running':
         return (
-          <div className="w-4 h-4 border-2 border-cyber-cyan border-t-transparent rounded-full motion-safe:animate-spin" />
+          <div className="w-4 h-4 border-2 border-cyber-cyan border-t-transparent rounded-full motion-safe:animate-spin" aria-hidden="true" />
         );
       default:
-        return <Circle size={16} className="text-muted-foreground" />;
+        return <Circle size={16} className="text-muted-foreground" aria-hidden="true" />;
     }
   };
 
@@ -531,14 +438,14 @@ ${resData.snapshotDiff ? `## Snapshot Diff
   const warnCount = checks.filter((c) => c.status === 'warn').length;
   const failedCount = checks.filter((c) => c.status === 'fail' || c.status === 'error').length;
   const topFindings = findings.slice(0, 3);
+  const filteredFindings = severityFilter === 'all' ? findings : findings.filter((f) => f.severity === severityFilter);
   const currentTone = score !== null ? scoreTone(score) : null;
-  const tlsTransitions = snapshotDiff ? tlsDiffRows(snapshotDiff) : [];
 
   return (
     <div className="page-shell-tight max-w-5xl space-y-6">
       <motion.header initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} className="audit-hero">
         <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl border border-[color:var(--accent-border)] bg-[color:var(--accent-soft)] text-cyber-cyan">
-          <Shield size={24} />
+          <Shield size={24} aria-hidden="true" />
         </div>
         <div>
           <p className="app-section-label mb-2">External posture</p>
@@ -549,7 +456,6 @@ ${resData.snapshotDiff ? `## Snapshot Diff
         </div>
       </motion.header>
 
-      {/* URL Input Form */}
       <div className="glass-card p-6">
         <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
           <div>
@@ -561,38 +467,43 @@ ${resData.snapshotDiff ? `## Snapshot Diff
             <button type="button" role="radio" aria-checked={scanDepth === 'deep'} onClick={() => setScanDepth('deep')} className={`tab-item ${scanDepth === 'deep' ? 'active' : ''}`}>Deep scan</button>
           </div>
         </div>
-        <div className="flex flex-col gap-4 sm:flex-row">
+        <form
+          className="flex flex-col gap-4 sm:flex-row"
+          onSubmit={(event) => {
+            event.preventDefault();
+            if (!running && url.trim()) void runAudit();
+          }}
+        >
           <div className="relative flex-1">
-            <Globe size={18} className="absolute left-4 top-1/2 -translate-y-1/2 text-muted-foreground" />
+            <Globe size={18} className="absolute left-4 top-1/2 -translate-y-1/2 text-muted-foreground" aria-hidden="true" />
             <input
               value={url}
               onChange={(e) => setUrl(e.target.value)}
               placeholder="e.g. google.com or https://github.com"
               className="input-cyber pl-12 pr-4 py-3 text-sm"
-              onKeyDown={(e) => e.key === 'Enter' && runAudit()}
               disabled={running}
               aria-label="Target website URL to audit"
               aria-busy={running}
             />
           </div>
           <button
-            onClick={runAudit}
+            type="submit"
             disabled={running || !url.trim()}
             className="btn-cyber btn-primary px-6 py-3 text-sm disabled:opacity-50 disabled:cursor-not-allowed"
           >
             {running ? (
               <>
-                <span className="w-4 h-4 border-2 border-current border-t-transparent rounded-full motion-safe:animate-spin" />
+                <span className="w-4 h-4 border-2 border-current border-t-transparent rounded-full motion-safe:animate-spin" aria-hidden="true" />
                 Auditing...
               </>
             ) : (
               <>
-                <Play size={16} fill="currentColor" />
+                <Play size={16} fill="currentColor" aria-hidden="true" />
                 Start Security Audit
               </>
             )}
           </button>
-        </div>
+        </form>
 
         <div className="mt-5 grid gap-3 border-t border-border/70 pt-5 sm:grid-cols-3">
           <div className="audit-assurance"><strong>Bounded redirects</strong><span>Public HTTP(S) targets only</span></div>
@@ -608,7 +519,8 @@ ${resData.snapshotDiff ? `## Snapshot Diff
             </div>
             {errorRetryable && (
               <button
-                onClick={runAudit}
+                type="button"
+                onClick={() => void runAudit()}
                 disabled={running}
                 className="btn-cyber btn-danger btn-sm self-start sm:self-center"
               >
@@ -619,7 +531,6 @@ ${resData.snapshotDiff ? `## Snapshot Diff
         )}
       </div>
 
-      {/* Audit Score Output */}
       {score !== null && (
         <motion.section
           initial={{ opacity: 0, scale: 0.95 }}
@@ -630,13 +541,7 @@ ${resData.snapshotDiff ? `## Snapshot Diff
           <div className="flex flex-col gap-6 lg:flex-row lg:items-center lg:justify-between">
             <div className="space-y-3">
               <div className="flex flex-wrap items-center gap-3">
-                <span className={`badge ${
-                  currentTone === 'strong'
-                    ? 'badge-green'
-                    : currentTone === 'watch'
-                      ? 'badge-amber'
-                      : 'badge-red'
-                }`}>
+                <span className={`badge ${currentTone === 'strong' ? 'badge-green' : currentTone === 'watch' ? 'badge-amber' : 'badge-red'}`}>
                   {currentTone === 'strong' ? 'Strong baseline' : currentTone === 'watch' ? 'Needs review' : 'Immediate attention'}
                 </span>
                 <span className="text-sm text-muted-foreground">Grade {grade}</span>
@@ -656,7 +561,7 @@ ${resData.snapshotDiff ? `## Snapshot Diff
 
             <div className="flex items-center gap-6 self-start rounded-2xl border border-border bg-black/10 px-5 py-4">
               <div className="relative flex items-center justify-center">
-                <svg className="h-24 w-24 -rotate-90 transform">
+                <svg className="h-24 w-24 -rotate-90 transform" aria-hidden="true">
                   <circle cx="48" cy="48" r="40" className="stroke-muted fill-none" strokeWidth="6" />
                   <circle
                     cx="48"
@@ -683,21 +588,18 @@ ${resData.snapshotDiff ? `## Snapshot Diff
               <div className="space-y-3">
                 <div
                   className={`flex h-16 w-16 items-center justify-center rounded-2xl border-2 text-3xl font-extrabold font-mono ${
-                    grade === 'A'
+                    grade === 'A' || grade === 'B'
                       ? 'border-status-pass bg-status-pass/10 text-status-pass'
-                      : grade === 'B'
-                        ? 'border-status-pass bg-status-pass/10 text-status-pass'
-                        : grade === 'C'
-                          ? 'border-status-warn bg-status-warn/10 text-status-warn'
-                          : 'border-status-fail bg-status-fail/10 text-status-fail'
+                      : grade === 'C'
+                        ? 'border-status-warn bg-status-warn/10 text-status-warn'
+                        : 'border-status-fail bg-status-fail/10 text-status-fail'
                   }`}
                 >
                   {grade}
                 </div>
                 <button
-                  onClick={() => {
-                    // Use the URL that was actually audited: the input field may
-                    // have been edited since the scan finished.
+                  type="button"
+                  onClick={async () => {
                     const rawTarget = auditedTarget || url.trim();
                     const targetUrl =
                       rawTarget.startsWith('http://') || rawTarget.startsWith('https://')
@@ -705,16 +607,14 @@ ${resData.snapshotDiff ? `## Snapshot Diff
                         : `https://${rawTarget}`;
                     try {
                       const host = new URL(targetUrl).hostname;
-                      exportAuditToPDF(`Audit: ${host}`, targetUrl, auditReport);
+                      await exportAuditToPDF(`Audit: ${host}`, targetUrl, auditReport);
                     } catch (pdfError) {
-                      setErrorMsg(
-                        pdfError instanceof Error ? pdfError.message : 'PDF export failed.'
-                      );
+                      setErrorMsg(pdfError instanceof Error ? pdfError.message : 'PDF export failed.');
                     }
                   }}
                   className="btn-cyber btn-secondary btn-sm w-full"
                 >
-                  <FileDown size={14} /> Export PDF
+                  <FileDown size={14} aria-hidden="true" /> Export PDF
                 </button>
               </div>
             </div>
@@ -776,229 +676,14 @@ ${resData.snapshotDiff ? `## Snapshot Diff
         </section>
       )}
 
-      {(dnsPosture || tlsPayload?.details || resourceInventory || corsProbes.length > 0) && (
-        <section className="glass-card p-6 space-y-5" aria-labelledby="advanced-inspection-heading">
-          <div>
-            <p className="app-section-label mb-2">Advanced inspection</p>
-            <h2 id="advanced-inspection-heading" className="text-lg font-semibold text-foreground">Posture details</h2>
-            <p className="mt-1 text-xs text-muted-foreground">Collected from the same single origin. No port, path, or subdomain enumeration is performed.</p>
-          </div>
+      <AuditPostureDetails
+        dnsPosture={dnsPosture}
+        tlsPayload={tlsPayload}
+        resourceInventory={resourceInventory}
+        corsProbes={corsProbes}
+      />
 
-          <div className="grid gap-4 lg:grid-cols-2">
-            {dnsPosture && (
-              <div className="rounded-xl border border-border bg-black/10 p-4">
-                <p className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">DNS mail posture</p>
-                <dl className="mt-3 space-y-2 text-sm">
-                  <div className="flex items-start justify-between gap-3">
-                    <dt className="text-muted-foreground">SPF</dt>
-                    <dd className="break-all text-right font-mono text-xs text-foreground">{dnsPosture.spf.join(' | ') || 'missing'}</dd>
-                  </div>
-                  <div className="flex items-start justify-between gap-3">
-                    <dt className="text-muted-foreground">DMARC</dt>
-                    <dd className="break-all text-right font-mono text-xs text-foreground">{dnsPosture.dmarc || 'missing'}</dd>
-                  </div>
-                  <div className="flex items-start justify-between gap-3">
-                    <dt className="text-muted-foreground">MX</dt>
-                    <dd className="break-all text-right font-mono text-xs text-foreground">{dnsPosture.mx.join(', ') || 'none'}</dd>
-                  </div>
-                  <div className="flex items-start justify-between gap-3">
-                    <dt className="text-muted-foreground">CAA</dt>
-                    <dd className="break-all text-right font-mono text-xs text-foreground">{dnsPosture.caa.map((entry) => entry.issue || entry.issuewild || 'unknown').join(', ') || 'none'}</dd>
-                  </div>
-                  <div className="flex items-start justify-between gap-3">
-                    <dt className="text-muted-foreground">DNSSEC</dt>
-                    <dd className="text-right text-xs text-foreground">not verifiable here</dd>
-                  </div>
-                </dl>
-              </div>
-            )}
-
-            {tlsPayload?.details && (
-              <div className="rounded-xl border border-border bg-black/10 p-4">
-                <p className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">TLS certificate matrix</p>
-                <dl className="mt-3 space-y-2 text-sm">
-                  <div className="flex items-start justify-between gap-3">
-                    <dt className="text-muted-foreground">Protocol / cipher</dt>
-                    <dd className="break-all text-right font-mono text-xs text-foreground">{tlsPayload.protocol} / {tlsPayload.cipher?.name || tlsPayload.cipher?.standardName || 'unknown'}</dd>
-                  </div>
-                  <div className="flex items-start justify-between gap-3">
-                    <dt className="text-muted-foreground">Key / signature</dt>
-                    <dd className="text-right font-mono text-xs text-foreground">
-                      {tlsPayload.details.bits ?? 'n/a'} bit{tlsPayload.details.keyType ? ` ${tlsPayload.details.keyType}` : ''} / {tlsPayload.details.signatureAlgorithm || 'unknown'}
-                    </dd>
-                  </div>
-                  <div className="flex items-start justify-between gap-3">
-                    <dt className="text-muted-foreground">Hostname covered</dt>
-                    <dd className={`text-right text-xs font-semibold ${tlsPayload.details.hostnameCovered === null ? 'text-muted-foreground' : tlsPayload.details.hostnameCovered ? 'text-status-pass' : 'text-status-fail'}`}>
-                      {tlsPayload.details.hostnameCovered === null ? 'unknown' : tlsPayload.details.hostnameCovered ? 'yes' : 'no'}
-                    </dd>
-                  </div>
-                  <div className="flex items-start justify-between gap-3">
-                    <dt className="text-muted-foreground">OCSP stapling</dt>
-                    <dd className="text-right text-xs text-foreground">{tlsPayload.details.ocspStatus || (tlsPayload.details.ocspStapled ? 'stapled' : 'not-stapled')}</dd>
-                  </div>
-                  <div className="flex items-start justify-between gap-3">
-                    <dt className="text-muted-foreground">Expires in</dt>
-                    <dd className="text-right font-mono text-xs text-foreground">{tlsPayload.details.daysRemaining ?? 'unknown'} day(s)</dd>
-                  </div>
-                  <div className="flex items-start justify-between gap-3">
-                    <dt className="text-muted-foreground">SAN</dt>
-                    <dd className="break-all text-right font-mono text-xs text-foreground">{tlsPayload.details.subjectAltNames.slice(0, 6).join(', ') || 'none'}</dd>
-                  </div>
-                </dl>
-              </div>
-            )}
-          </div>
-
-          {corsProbes.length > 0 && (
-            <div className="rounded-xl border border-border bg-black/10 p-4">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <p className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">CORS reflection probes</p>
-                <span className="text-xs text-muted-foreground">Sent from a disposable origin; responses are read, never stored.</span>
-              </div>
-              <div className="mt-3 space-y-2">
-                {corsProbes.map((probe) => {
-                  const reflected = probe.allowOrigin === probe.origin;
-                  return (
-                    <div key={probe.origin} className="flex flex-wrap items-start justify-between gap-2 rounded-lg border border-border bg-surface px-3 py-2 text-xs">
-                      <span className="font-mono text-foreground">{probe.origin}</span>
-                      <span className="text-muted-foreground">preflight HTTP {probe.status || 'error'}</span>
-                      <span className={reflected ? 'font-semibold text-status-fail' : 'text-status-pass'}>
-                        {probe.allowOrigin ? `ACAO: ${probe.allowOrigin}` : 'no ACAO'}
-                        {probe.allowCredentials ? ' · credentials' : ''}
-                      </span>
-                    </div>
-                  );
-                })}
-              </div>
-            </div>
-          )}
-
-          {resourceInventory && (
-            <div className="rounded-xl border border-border bg-black/10 p-4">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <p className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">Resource inventory</p>
-                <span className="text-xs text-muted-foreground">SRI {resourceInventory.sri.covered}/{resourceInventory.sri.eligible}</span>
-              </div>
-              <div className="mt-3 grid gap-3 sm:grid-cols-2 lg:grid-cols-4 text-sm">
-                <div><p className="text-xs text-muted-foreground">External origins</p><p className="font-mono text-lg font-semibold text-foreground">{resourceInventory.origins.length}</p></div>
-                <div><p className="text-xs text-muted-foreground">Scripts</p><p className="font-mono text-lg font-semibold text-foreground">{resourceInventory.scripts.length}</p></div>
-                <div><p className="text-xs text-muted-foreground">Stylesheets</p><p className="font-mono text-lg font-semibold text-foreground">{resourceInventory.stylesheets.length}</p></div>
-                <div><p className="text-xs text-muted-foreground">Iframes</p><p className="font-mono text-lg font-semibold text-foreground">{resourceInventory.iframes.length}</p></div>
-              </div>
-              {resourceInventory.origins.length > 0 && (
-                <div className="mt-3 flex flex-wrap gap-2">
-                  {resourceInventory.origins.slice(0, 20).map((origin) => (
-                    <span key={origin} className="rounded-lg border border-border bg-surface px-3 py-1 font-mono text-xs text-foreground">{origin}</span>
-                  ))}
-                </div>
-              )}
-            </div>
-          )}
-        </section>
-      )}
-
-      {snapshotDiff && (
-        <section className="glass-card p-6 space-y-4" aria-labelledby="snapshot-diff-heading">
-          <div>
-            <p className="app-section-label mb-2">Regression diff</p>
-            <h2 id="snapshot-diff-heading" className="text-lg font-semibold text-foreground">Snapshot changes since baseline</h2>
-            <p className="mt-1 text-xs text-muted-foreground">Compares headers, CSP directives, redirects, TLS, external origins, and standards files between runs.</p>
-          </div>
-          <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4 text-sm">
-            <div className="rounded-lg border border-border bg-surface p-3"><p className="text-xs text-muted-foreground">Header changes</p><p className="font-mono text-lg font-semibold text-foreground">{snapshotDiff.headerChanges.length}</p></div>
-            <div className="rounded-lg border border-border bg-surface p-3"><p className="text-xs text-muted-foreground">CSP changes</p><p className="font-mono text-lg font-semibold text-foreground">{snapshotDiff.cspChanges.length}</p></div>
-            <div className="rounded-lg border border-border bg-surface p-3"><p className="text-xs text-muted-foreground">Redirect changed</p><p className="text-sm font-semibold text-foreground">{snapshotDiff.redirectChanged ? 'yes' : 'no'}</p></div>
-            <div className="rounded-lg border border-border bg-surface p-3"><p className="text-xs text-muted-foreground">Origin delta</p><p className="font-mono text-sm font-semibold text-foreground">+{snapshotDiff.newOrigins.length} / -{snapshotDiff.removedOrigins.length}</p></div>
-          </div>
-          {snapshotDiff.headerChanges.length > 0 && (
-            <div className="rounded-xl border border-border bg-black/10 p-4">
-              <p className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">Header transitions</p>
-              <div className="mt-2 space-y-2">
-                {snapshotDiff.headerChanges.map((change) => (
-                  <div key={change.header} className="text-xs">
-                    <p className="font-mono font-semibold text-foreground">{change.header}</p>
-                    <p className="mt-1 break-all text-status-fail">- {change.before ?? '(absent)'}</p>
-                    <p className="mt-1 break-all text-status-pass">+ {change.after ?? '(absent)'}</p>
-                  </div>
-                ))}
-              </div>
-            </div>
-          )}
-          {snapshotDiff.cspChanges.length > 0 && (
-            <div className="rounded-xl border border-border bg-black/10 p-4">
-              <p className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">CSP directive transitions</p>
-              <div className="mt-2 space-y-2">
-                {snapshotDiff.cspChanges.map((change) => (
-                  <div key={change.directive} className="text-xs">
-                    <p className="font-mono font-semibold text-foreground">{change.directive}</p>
-                    <p className="mt-1 break-all text-status-fail">- {change.before ?? '(absent)'}</p>
-                    <p className="mt-1 break-all text-status-pass">+ {change.after ?? '(absent)'}</p>
-                  </div>
-                ))}
-              </div>
-            </div>
-          )}
-          {tlsTransitions.length > 0 && (
-            <div className="rounded-xl border border-border bg-black/10 p-4">
-              <p className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">TLS transitions</p>
-              <div className="mt-2 space-y-2">
-                {tlsTransitions.map((change) => (
-                  <div key={change.label} className="text-xs">
-                    <p className="font-mono font-semibold text-foreground">{change.label}</p>
-                    <p className="mt-1 break-all text-status-fail">- {change.before ?? '(absent)'}</p>
-                    <p className="mt-1 break-all text-status-pass">+ {change.after ?? '(absent)'}</p>
-                  </div>
-                ))}
-              </div>
-            </div>
-          )}
-          {snapshotDiff.redirectChanged && (
-            <div className="rounded-xl border border-border bg-black/10 p-4">
-              <p className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">Redirect chain</p>
-              <div className="mt-2 grid gap-3 sm:grid-cols-2">
-                <div>
-                  <p className="text-xs font-semibold text-muted-foreground">Before</p>
-                  <div className="mt-1 space-y-1 font-mono text-xs">
-                    {snapshotDiff.redirects.before.length
-                      ? snapshotDiff.redirects.before.map((hop) => <p key={hop} className="break-all text-status-fail">- {hop}</p>)
-                      : <p className="text-muted-foreground">(no hops)</p>}
-                  </div>
-                </div>
-                <div>
-                  <p className="text-xs font-semibold text-muted-foreground">After</p>
-                  <div className="mt-1 space-y-1 font-mono text-xs">
-                    {snapshotDiff.redirects.after.length
-                      ? snapshotDiff.redirects.after.map((hop) => <p key={hop} className="break-all text-status-pass">+ {hop}</p>)
-                      : <p className="text-muted-foreground">(no hops)</p>}
-                  </div>
-                </div>
-              </div>
-            </div>
-          )}
-          {(snapshotDiff.newOrigins.length > 0 || snapshotDiff.removedOrigins.length > 0) && (
-            <div className="rounded-xl border border-border bg-black/10 p-4">
-              <p className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">Origin transitions</p>
-              <div className="mt-2 space-y-1 font-mono text-xs">
-                {snapshotDiff.newOrigins.map((origin) => <p key={origin} className="break-all text-status-warn">+ {origin}</p>)}
-                {snapshotDiff.removedOrigins.map((origin) => <p key={origin} className="break-all text-muted-foreground">- {origin}</p>)}
-              </div>
-            </div>
-          )}
-          {snapshotDiff.supportFiles.length > 0 && (
-            <div className="rounded-xl border border-border bg-black/10 p-4">
-              <p className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">Standards file transitions</p>
-              <div className="mt-2 space-y-1 font-mono text-xs">
-                {snapshotDiff.supportFiles.map((entry) => (
-                  <p key={entry.key} className={entry.changed ? 'break-all text-status-warn' : 'break-all text-muted-foreground'}>
-                    {entry.key}: {entry.beforeStatus ?? '(absent)'} → {entry.afterStatus}
-                  </p>
-                ))}
-              </div>
-            </div>
-          )}
-        </section>
-      )}
+      {snapshotDiff && <AuditSnapshotDiff snapshotDiff={snapshotDiff} />}
 
       {comparison && (
         <div className="glass-card p-6 space-y-3">
@@ -1038,24 +723,34 @@ ${resData.snapshotDiff ? `## Snapshot Diff
               <div className="font-semibold text-foreground">{comparison.resolvedCount}</div>
             </div>
           </div>
-          {(comparison.target?.matches === false || comparison.depth?.matches === false) && (
-            <p className="text-xs text-muted-foreground">
-              Baseline target: {comparison.target?.baseline || 'unknown'} · current: {comparison.target?.current || 'unknown'} · depth: {comparison.depth?.baseline || 'unknown'} → {comparison.depth?.current || 'unknown'}
-            </p>
-          )}
           {comparison.introduced && comparison.introduced.length > 0 && (
-            <div className="rounded-xl border border-border bg-black/10 p-4">
-              <p className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">Introduced since baseline</p>
-              <ul className="mt-2 space-y-1 text-sm">
-                {comparison.introduced.slice(0, 5).map((finding) => (
-                  <li key={finding.id} className="flex flex-wrap items-baseline justify-between gap-2">
-                    <span className="text-foreground">{finding.title || finding.id}</span>
-                    {finding.severity && <span className="text-xs uppercase text-muted-foreground">{finding.severity}</span>}
+            <div className="rounded-xl border border-status-fail/20 bg-status-fail/5 p-4">
+              <p className="text-xs font-semibold uppercase tracking-wider text-status-fail">
+                Introduced since baseline
+              </p>
+              <ul className="mt-2 space-y-1.5 text-xs">
+                {comparison.introduced.map((item) => (
+                  <li key={item.id} className="flex flex-wrap items-center gap-2 text-foreground">
+                    {item.severity && (
+                      <span className="rounded border border-status-fail/30 bg-status-fail/10 px-1.5 py-0.5 font-mono uppercase text-[11px] text-status-fail">
+                        {item.severity}
+                      </span>
+                    )}
+                    <span>{item.title || item.id}</span>
                   </li>
                 ))}
-                {comparison.introduced.length > 5 && (
-                  <li className="text-xs text-muted-foreground">+{comparison.introduced.length - 5} more</li>
-                )}
+              </ul>
+            </div>
+          )}
+          {comparison.resolved && comparison.resolved.length > 0 && (
+            <div className="rounded-xl border border-status-pass/20 bg-status-pass/5 p-4">
+              <p className="text-xs font-semibold uppercase tracking-wider text-status-pass">
+                Resolved since baseline
+              </p>
+              <ul className="mt-2 space-y-1 text-xs text-muted-foreground">
+                {comparison.resolved.map((item) => (
+                  <li key={item.id}>{item.title || item.id}</li>
+                ))}
               </ul>
             </div>
           )}
@@ -1067,7 +762,7 @@ ${resData.snapshotDiff ? `## Snapshot Diff
           <div>
             <h2 className="text-lg font-semibold text-foreground">Weighted Scoring</h2>
             <p className="text-xs text-muted-foreground mt-1">
-              Model `{scoring.model}` with a maximum score of {scoring.maxScore}. Missing or unsafe controls deduct the documented weight below.
+              Model <code className="rounded bg-surface px-1.5 py-0.5 font-mono text-foreground">{scoring.model}</code> with a maximum score of {scoring.maxScore}. Missing or unsafe controls deduct the documented weight below.
             </p>
           </div>
           <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
@@ -1081,7 +776,6 @@ ${resData.snapshotDiff ? `## Snapshot Diff
         </div>
       )}
 
-      {/* Diagnostic Check Results List */}
       {checks.length > 0 && (
         <div className="glass-card overflow-hidden divide-y divide-border">
           <div className="bg-surface px-6 py-4 flex items-center justify-between border-b border-border">
@@ -1099,7 +793,6 @@ ${resData.snapshotDiff ? `## Snapshot Diff
           {checks.map((check) => (
             <div key={check.name} className="flex items-start gap-3 px-4 py-3 sm:px-6">
               <div className="mt-1 flex-shrink-0">{statusIcon(check.status)}</div>
-              
               <div className="flex-1 min-w-0">
                 <div className="flex items-center justify-between gap-2">
                   <span className="text-sm font-semibold text-foreground">{check.name}</span>
@@ -1123,13 +816,37 @@ ${resData.snapshotDiff ? `## Snapshot Diff
 
       {findings.length > 0 && (
         <div className="glass-card overflow-hidden divide-y divide-border">
-          <div className="bg-surface px-6 py-4 border-b border-border">
-            <h2 className="text-lg font-semibold text-foreground">Findings & Evidence</h2>
-            <p className="text-xs text-muted-foreground mt-1">
-              Findings include severity, confidence, evidence, remediation, and reference material from the audit engine.
-            </p>
+          <div className="bg-surface px-6 py-4 border-b border-border flex flex-wrap items-start justify-between gap-3">
+            <div>
+              <h2 className="text-lg font-semibold text-foreground">Findings &amp; Evidence</h2>
+              <p className="text-xs text-muted-foreground mt-1">
+                Findings include severity, confidence, evidence, remediation, and reference material from the audit engine.
+              </p>
+            </div>
+            <div className="flex flex-wrap gap-1.5" role="group" aria-label="Filter findings by severity">
+              {(['all', 'critical', 'high', 'medium', 'low', 'info'] as const).map((level) => {
+                const count = level === 'all' ? findings.length : findings.filter((f) => f.severity === level).length;
+                if (level !== 'all' && count === 0) return null;
+                const active = severityFilter === level;
+                return (
+                  <button
+                    key={level}
+                    type="button"
+                    aria-pressed={active}
+                    onClick={() => setSeverityFilter(level)}
+                    className={`rounded-full border px-2.5 py-1 text-xs capitalize transition-colors ${
+                      active
+                        ? 'border-[color:var(--accent-border)] bg-[color:var(--accent-soft)] text-foreground'
+                        : 'border-border bg-background text-muted-foreground hover:text-foreground'
+                    }`}
+                  >
+                    {level} ({count})
+                  </button>
+                );
+              })}
+            </div>
           </div>
-          {findings.map((finding) => (
+          {filteredFindings.map((finding) => (
             <div key={finding.id} className="space-y-2 break-words px-4 py-4 sm:px-6">
               <FindingHeading finding={finding} />
               <div className="flex flex-wrap gap-x-4 gap-y-1 text-xs leading-5 text-muted-foreground">
@@ -1138,12 +855,47 @@ ${resData.snapshotDiff ? `## Snapshot Diff
               </div>
               <p className="text-sm text-muted-foreground">{finding.evidence}</p>
               <p className="text-sm text-foreground">Remediation: {finding.remediation}</p>
-              <p className="text-xs text-muted-foreground break-all">
-                References: {finding.references.join(', ') || 'N/A'}
-              </p>
+              <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground break-all">
+                <span>References:</span>
+                {finding.references.length > 0 ? (
+                  finding.references.map((ref) =>
+                    /^https?:\/\//i.test(ref) ? (
+                      <a
+                        key={ref}
+                        href={ref}
+                        target="_blank"
+                        rel="noreferrer noopener"
+                        className="text-cyber-cyan underline underline-offset-2 hover:text-foreground"
+                      >
+                        {ref}
+                      </a>
+                    ) : (
+                      <span key={ref}>{ref}</span>
+                    )
+                  )
+                ) : (
+                  <span>N/A</span>
+                )}
+              </div>
+              <FindingTriage finding={finding} target={auditedTarget || url.trim()} />
             </div>
           ))}
         </div>
+      )}
+
+      {score !== null && (
+        <AuditSharePanel
+          target={auditedTarget || url.trim()}
+          title={`Audit: ${(() => {
+            try {
+              return new URL(auditedTarget.startsWith('http') ? auditedTarget : `https://${auditedTarget}`).hostname;
+            } catch {
+              return auditedTarget || url.trim();
+            }
+          })()}`}
+          findings={findings}
+          body={auditReport}
+        />
       )}
 
       {(redirectChain.length > 0 || score !== null) && (

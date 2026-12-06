@@ -1,5 +1,9 @@
 import type { ToolMetadata } from '@/lib/tools/metadata';
-import { executeTransformOperation } from './engine';
+import {
+  executeTransformOperation,
+  executeTransformOperationToBytes,
+  formatTransformOutput,
+} from './engine';
 
 export interface QuickRunOptions {
   input: string;
@@ -74,8 +78,17 @@ export async function quickRunTransformTool(tool: ToolMetadata, options: QuickRu
       return executeTransformOperation(mode === 'decrypt' ? 'caesar-decrypt' : 'caesar-encrypt', input, { shift }).output;
     case 'morse-code':
       return executeTransformOperation(mode === 'encode' ? 'morse-encode' : 'morse-decode', input).output;
-    case 'xor-helper':
-      return executeTransformOperation('xor-text', input, { xorKey, xorInputFormat: 'text' }).output;
+    case 'xor-helper': {
+      const bytes = executeTransformOperationToBytes('xor-text', new TextEncoder().encode(input), {
+        xorKey,
+        xorInputFormat: 'text',
+      });
+      try {
+        return formatTransformOutput(bytes, 'utf8');
+      } catch {
+        return formatTransformOutput(bytes, 'hex');
+      }
+    }
     default:
       throw new Error(`Unsupported quick-run transform tool: ${tool.id}`);
   }

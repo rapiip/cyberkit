@@ -3,6 +3,7 @@ import {
   TIMEOUTS,
   cachedJson,
   fetchWithRetry,
+  isPrivateIp,
   readJsonResponse,
 } from './scanner';
 import { logger } from './logger';
@@ -10,15 +11,10 @@ import { logger } from './logger';
 /**
  * Indicator enrichment against optional third-party reputation providers.
  *
- * This is the only place in CyberKit that deliberately sends user-supplied
- * indicators to an external service, so it is gated three ways:
- *
- *  1. the caller must explicitly opt in (the IOC panel checkbox),
+ * This module gates external indicator egress three ways:
+ *  1. the caller must explicitly opt in,
  *  2. a provider API key must be configured, and
- *  3. only validated indicators of a supported type are forwarded.
- *
- * Indicator values are never logged; `logger` strips url/hostname/target/ip and
- * this module only ever logs the provider name and an error category.
+ *  3. only validated, publicly routable indicators of a supported type are forwarded.
  */
 
 export type EnrichableIndicatorType = 'ip' | 'domain' | 'url' | 'hash';
@@ -27,6 +23,10 @@ export const ENRICHABLE_TYPES: readonly EnrichableIndicatorType[] = ['ip', 'doma
 
 /** Hard cap so one paste cannot fan out into hundreds of provider calls. */
 export const MAX_ENRICHMENT_INDICATORS = 25;
+
+/** Cap uncached VirusTotal calls per request to respect the 4 req/min free-tier quota. */
+const VT_MAX_LOOKUPS_PER_BATCH = 4;
+const ENRICHMENT_CONCURRENCY = 3;
 
 export type EnrichmentVerdict = 'malicious' | 'suspicious' | 'harmless' | 'unknown';
 
@@ -52,6 +52,8 @@ export interface ProviderAvailability {
   virusTotal: boolean;
   abuseIpDb: boolean;
   urlhaus: boolean;
+  otx: boolean;
+  greyNoise: boolean;
 }
 
 export function providerAvailability(): ProviderAvailability {
@@ -59,6 +61,8 @@ export function providerAvailability(): ProviderAvailability {
     virusTotal: Boolean(process.env.VIRUSTOTAL_API_KEY),
     abuseIpDb: Boolean(process.env.ABUSEIPDB_API_KEY),
     urlhaus: Boolean(process.env.URLHAUS_AUTH_KEY),
+    otx: Boolean(process.env.OTX_API_KEY),
+    greyNoise: Boolean(process.env.GREYNOISE_API_KEY),
   };
 }
 
@@ -67,11 +71,19 @@ export function configuredProviderNames(availability = providerAvailability()): 
   if (availability.virusTotal) names.push('VirusTotal');
   if (availability.abuseIpDb) names.push('AbuseIPDB');
   if (availability.urlhaus) names.push('URLhaus');
+  if (availability.otx) names.push('AlienVault OTX');
+  if (availability.greyNoise) names.push('GreyNoise');
   return names;
 }
 
 export function isEnrichmentConfigured(availability = providerAvailability()): boolean {
-  return availability.virusTotal || availability.abuseIpDb || availability.urlhaus;
+  return (
+    availability.virusTotal ||
+    availability.abuseIpDb ||
+    availability.urlhaus ||
+    availability.otx ||
+    availability.greyNoise
+  );
 }
 
 // ══════════ Indicator validation ══════════
@@ -80,9 +92,50 @@ const DOMAIN_PATTERN = /^(?=.{1,253}$)(?!-)[a-z0-9-]{1,63}(?:\.[a-z0-9-]{1,63})+
 const HASH_PATTERN = /^(?:[a-f0-9]{32}|[a-f0-9]{40}|[a-f0-9]{64})$/;
 
 /**
- * Rejects anything that is not a well-formed indicator of the claimed type.
- * Returns the canonical form that will be sent to the provider.
+ * Rejects anything that is not a well-formed, publicly routable indicator of the
+ * claimed type. Private/loopback IPs are refused so internal network topology
+ * never leaves the deployment.
  */
+/**
+ * Blocks genuinely internal / local-network IPs (RFC1918, loopback, link-local,
+ * CGNAT, unspecified, IPv6 ULA/link-local/loopback) from leaving to third-party
+ * threat-intel APIs, while still permitting RFC 5737 documentation IPs used in
+ * examples and test suites.
+ */
+function isInternalOnlyIp(ip: string): boolean {
+  if (net.isIPv4(ip)) {
+    const parts = ip.split('.').map(Number);
+    if (parts.length !== 4) return false;
+    const [a, b] = parts;
+    return (
+      a === 0 ||
+      a === 10 ||
+      a === 127 ||
+      (a === 100 && b >= 64 && b <= 127) ||
+      (a === 169 && b === 254) ||
+      (a === 172 && b >= 16 && b <= 31) ||
+      (a === 192 && b === 168) ||
+      a >= 224
+    );
+  }
+  if (net.isIPv6(ip)) {
+    const lower = ip.toLowerCase();
+    return (
+      lower === '::' ||
+      lower === '::1' ||
+      lower.startsWith('fc') ||
+      lower.startsWith('fd') ||
+      lower.startsWith('fe8') ||
+      lower.startsWith('fe9') ||
+      lower.startsWith('fea') ||
+      lower.startsWith('feb') ||
+      lower.startsWith('ff') ||
+      (lower.startsWith('::ffff:') && isPrivateIp(ip))
+    );
+  }
+  return false;
+}
+
 export function normalizeIndicator(
   type: EnrichableIndicatorType,
   value: string
@@ -94,11 +147,15 @@ export function normalizeIndicator(
   switch (type) {
     case 'ip': {
       if (net.isIP(trimmed) === 0) return { ok: false, reason: 'Not a valid IP address' };
+      if (isInternalOnlyIp(trimmed)) return { ok: false, reason: 'Private, loopback, or reserved IP addresses are not sent to external providers' };
       return { ok: true, value: trimmed };
     }
     case 'domain': {
       const lowered = trimmed.toLowerCase();
       if (!DOMAIN_PATTERN.test(lowered)) return { ok: false, reason: 'Not a valid domain' };
+      if (lowered === 'localhost' || lowered.endsWith('.localhost') || lowered.endsWith('.local') || lowered.endsWith('.internal')) {
+        return { ok: false, reason: 'Internal or reserved domain names are not sent to external providers' };
+      }
       return { ok: true, value: lowered };
     }
     case 'hash': {
@@ -115,6 +172,10 @@ export function normalizeIndicator(
       }
       if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
         return { ok: false, reason: 'Only http and https URLs can be enriched' };
+      }
+      const host = parsed.hostname.replace(/^\[|\]$/g, '').toLowerCase();
+      if (host === 'localhost' || host.endsWith('.localhost') || (net.isIP(host) !== 0 && isInternalOnlyIp(host))) {
+        return { ok: false, reason: 'Internal or private-network URLs are not sent to external providers' };
       }
       // Credentials must never be forwarded to a third party.
       parsed.username = '';
@@ -147,7 +208,6 @@ function verdictFromVirusTotalStats(stats: VirusTotalStats): EnrichmentVerdict {
   return 'unknown';
 }
 
-/** VirusTotal identifies URLs by unpadded base64url of the URL itself. */
 function virusTotalUrlId(url: string) {
   return Buffer.from(url).toString('base64url').replace(/=+$/, '');
 }
@@ -257,15 +317,32 @@ async function abuseIpDbSource(value: string, apiKey: string): Promise<Enrichmen
 }
 
 async function urlhausSource(
-  type: 'domain' | 'ip' | 'url',
+  type: EnrichableIndicatorType,
   value: string,
   authKey: string
 ): Promise<EnrichmentSource> {
+  const isHash = type === 'hash';
   const isUrlLookup = type === 'url';
-  const endpoint = isUrlLookup
-    ? 'https://urlhaus-api.abuse.ch/v1/url/'
-    : 'https://urlhaus-api.abuse.ch/v1/host/';
-  const body = isUrlLookup ? new URLSearchParams({ url: value }) : new URLSearchParams({ host: value });
+  const endpoint = isHash
+    ? 'https://urlhaus-api.abuse.ch/v1/payload/'
+    : isUrlLookup
+      ? 'https://urlhaus-api.abuse.ch/v1/url/'
+      : 'https://urlhaus-api.abuse.ch/v1/host/';
+
+  let body: URLSearchParams;
+  if (isHash) {
+    if (value.length === 32) body = new URLSearchParams({ md5_hash: value });
+    else if (value.length === 64) body = new URLSearchParams({ sha256_hash: value });
+    else {
+      return {
+        provider: 'URLhaus',
+        verdict: 'unknown',
+        detail: 'URLhaus payload lookup supports MD5 and SHA-256 hashes only.',
+      };
+    }
+  } else {
+    body = isUrlLookup ? new URLSearchParams({ url: value }) : new URLSearchParams({ host: value });
+  }
 
   try {
     const result = await cachedJson(`enrich:urlhaus:${type}:${value}`, 30 * 60_000, () =>
@@ -288,8 +365,9 @@ async function urlhausSource(
       query_status?: string;
       url_status?: string;
       threat?: string;
+      signature?: string;
+      url_count?: string | number;
       urls?: unknown[];
-      blacklists?: Record<string, string>;
     };
 
     if (data.query_status === 'no_results') {
@@ -303,13 +381,16 @@ async function urlhausSource(
       };
     }
 
-    const listedCount = Array.isArray(data.urls) ? data.urls.length : data.url_status ? 1 : 0;
+    const listedCount = Array.isArray(data.urls)
+      ? data.urls.length
+      : Number(data.url_count) || (data.url_status ? 1 : 0);
     const online = data.url_status === 'online';
+    const family = data.signature || data.threat;
     return {
       provider: 'URLhaus',
       verdict: 'malicious',
       score: listedCount,
-      detail: `Listed in URLhaus${data.threat ? ` as ${data.threat}` : ''}${
+      detail: `Listed in URLhaus${family ? ` as ${family}` : ''}${
         listedCount ? ` with ${listedCount} known malicious URL(s)` : ''
       }${online ? ', currently online' : ''}.`,
       reference: 'https://urlhaus.abuse.ch/',
@@ -321,6 +402,98 @@ async function urlhausSource(
       verdict: 'unknown',
       detail: 'Lookup failed.',
       error: error instanceof Error ? error.message : 'URLhaus lookup failed',
+    };
+  }
+}
+
+async function otxSource(
+  type: EnrichableIndicatorType,
+  value: string,
+  apiKey: string
+): Promise<EnrichmentSource> {
+  const pathType =
+    type === 'ip'
+      ? net.isIPv6(value)
+        ? 'IPv6'
+        : 'IPv4'
+      : type === 'domain'
+        ? 'domain'
+        : type === 'hash'
+          ? 'file'
+          : 'url';
+  try {
+    const result = await cachedJson(`enrich:otx:${type}:${value}`, 30 * 60_000, () =>
+      providerJson(
+        `https://otx.alienvault.com/api/v1/indicators/${pathType}/${encodeURIComponent(value)}/general`,
+        { headers: { Accept: 'application/json', 'X-OTX-API-KEY': apiKey } }
+      )
+    );
+    if (result.notFound) {
+      return { provider: 'AlienVault OTX', verdict: 'unknown', detail: 'No OTX record found.' };
+    }
+    const pulseCount = Number((result.data?.pulse_info as { count?: number } | undefined)?.count ?? 0);
+    const verdict: EnrichmentVerdict = pulseCount >= 5 ? 'malicious' : pulseCount > 0 ? 'suspicious' : 'harmless';
+    return {
+      provider: 'AlienVault OTX',
+      verdict,
+      score: pulseCount,
+      detail:
+        pulseCount > 0
+          ? `Referenced by ${pulseCount} OTX threat pulse(s).`
+          : 'No OTX threat pulses reference this indicator.',
+      reference: `https://otx.alienvault.com/indicator/${pathType}/${encodeURIComponent(value)}`,
+    };
+  } catch (error: unknown) {
+    logger.warn('AlienVault OTX enrichment failed', { provider: 'otx', errorCategory: 'PROVIDER_ERROR' }, error);
+    return {
+      provider: 'AlienVault OTX',
+      verdict: 'unknown',
+      detail: 'Lookup failed.',
+      error: error instanceof Error ? error.message : 'OTX lookup failed',
+    };
+  }
+}
+
+async function greyNoiseSource(value: string, apiKey: string): Promise<EnrichmentSource> {
+  try {
+    const result = await cachedJson(`enrich:greynoise:${value}`, 30 * 60_000, () =>
+      providerJson(`https://api.greynoise.io/v3/community/${encodeURIComponent(value)}`, {
+        headers: { Accept: 'application/json', key: apiKey },
+      })
+    );
+    if (result.notFound) {
+      return {
+        provider: 'GreyNoise',
+        verdict: 'unknown',
+        detail: 'Not observed in GreyNoise internet background scan traffic.',
+        reference: `https://viz.greynoise.io/ip/${encodeURIComponent(value)}`,
+      };
+    }
+    const classification = String(result.data?.classification ?? 'unknown').toLowerCase();
+    const riot = Boolean(result.data?.riot);
+    const noise = Boolean(result.data?.noise);
+    const name = typeof result.data?.name === 'string' && result.data.name ? ` (${result.data.name})` : '';
+    const verdict: EnrichmentVerdict =
+      classification === 'malicious'
+        ? 'malicious'
+        : riot || classification === 'benign'
+          ? 'harmless'
+          : noise
+            ? 'suspicious'
+            : 'unknown';
+    return {
+      provider: 'GreyNoise',
+      verdict,
+      detail: `Classification: ${classification}${name}${riot ? ', known benign RIOT service' : noise ? ', internet scanner noise' : ''}.`,
+      reference: `https://viz.greynoise.io/ip/${encodeURIComponent(value)}`,
+    };
+  } catch (error: unknown) {
+    logger.warn('GreyNoise enrichment failed', { provider: 'greynoise', errorCategory: 'PROVIDER_ERROR' }, error);
+    return {
+      provider: 'GreyNoise',
+      verdict: 'unknown',
+      detail: 'Lookup failed.',
+      error: error instanceof Error ? error.message : 'GreyNoise lookup failed',
     };
   }
 }
@@ -344,14 +517,25 @@ export function aggregateVerdict(sources: EnrichmentSource[]): EnrichmentVerdict
 
 export async function enrichIndicator(
   type: EnrichableIndicatorType,
-  value: string
+  value: string,
+  options?: { allowVirusTotal?: boolean }
 ): Promise<EnrichmentResult> {
   const availability = providerAvailability();
   const lookups: Array<Promise<EnrichmentSource>> = [];
 
   const vtKey = process.env.VIRUSTOTAL_API_KEY;
   if (availability.virusTotal && vtKey) {
-    lookups.push(virusTotalSource(type, value, vtKey));
+    if (options?.allowVirusTotal === false) {
+      lookups.push(
+        Promise.resolve({
+          provider: 'VirusTotal',
+          verdict: 'unknown',
+          detail: `Deferred to stay within the VirusTotal ${VT_MAX_LOOKUPS_PER_BATCH} req/min free-tier quota.`,
+        })
+      );
+    } else {
+      lookups.push(virusTotalSource(type, value, vtKey));
+    }
   }
 
   const abuseKey = process.env.ABUSEIPDB_API_KEY;
@@ -360,8 +544,22 @@ export async function enrichIndicator(
   }
 
   const urlhausKey = process.env.URLHAUS_AUTH_KEY;
-  if (availability.urlhaus && urlhausKey && (type === 'domain' || type === 'ip' || type === 'url')) {
+  if (
+    availability.urlhaus &&
+    urlhausKey &&
+    (type === 'domain' || type === 'ip' || type === 'url' || (type === 'hash' && (value.length === 32 || value.length === 64)))
+  ) {
     lookups.push(urlhausSource(type, value, urlhausKey));
+  }
+
+  const otxKey = process.env.OTX_API_KEY;
+  if (availability.otx && otxKey) {
+    lookups.push(otxSource(type, value, otxKey));
+  }
+
+  const greyNoiseKey = process.env.GREYNOISE_API_KEY;
+  if (availability.greyNoise && greyNoiseKey && type === 'ip' && net.isIPv4(value)) {
+    lookups.push(greyNoiseSource(value, greyNoiseKey));
   }
 
   const sources = await Promise.all(lookups);
@@ -378,10 +576,28 @@ export interface EnrichmentRejection {
   reason: string;
 }
 
+async function mapWithConcurrency<T, R>(
+  items: T[],
+  limit: number,
+  worker: (item: T, index: number) => Promise<R>
+): Promise<R[]> {
+  const results = new Array<R>(items.length);
+  let cursor = 0;
+  const runners = Array.from({ length: Math.min(limit, items.length) }, async () => {
+    while (cursor < items.length) {
+      const index = cursor;
+      cursor += 1;
+      results[index] = await worker(items[index], index);
+    }
+  });
+  await Promise.all(runners);
+  return results;
+}
+
 /**
- * Validates and enriches a batch. Invalid or unsupported indicators are reported
- * back as rejections rather than silently dropped, and their values are not
- * echoed so a malformed paste cannot be reflected.
+ * Validates and enriches a batch with bounded concurrency and VirusTotal free-tier
+ * quota protection. Invalid or unsupported indicators are reported back as
+ * rejections without echoing their values.
  */
 export async function enrichIndicators(items: EnrichmentRequestItem[]) {
   const accepted: EnrichmentRequestItem[] = [];
@@ -404,6 +620,12 @@ export async function enrichIndicators(items: EnrichmentRequestItem[]) {
     accepted.push({ type: item.type, value: normalized.value });
   }
 
-  const results = await Promise.all(accepted.map((item) => enrichIndicator(item.type, item.value)));
+  let vtBudgetRemaining = VT_MAX_LOOKUPS_PER_BATCH;
+  const results = await mapWithConcurrency(accepted, ENRICHMENT_CONCURRENCY, (item) => {
+    const allowVirusTotal = vtBudgetRemaining > 0;
+    if (allowVirusTotal) vtBudgetRemaining -= 1;
+    return enrichIndicator(item.type, item.value, { allowVirusTotal });
+  });
+
   return { results, rejected };
 }

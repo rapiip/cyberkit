@@ -1,15 +1,30 @@
 'use client';
 
 import { useMemo, useState } from 'react';
+import dynamic from 'next/dynamic';
 import Link from 'next/link';
 import { useSearchParams } from 'next/navigation';
 import { ArrowRight, Workflow } from 'lucide-react';
 import ToolRunner from '@/components/workspaces/ToolRunner';
-import HashWorkbenchPanel from '@/components/workspaces/HashWorkbenchPanel';
-import TransformationPipeline from '@/components/workspaces/TransformationPipeline';
-import CompareToolsPanel from '@/components/workspaces/CompareToolsPanel';
 import WorkspaceReportPanel from '@/components/workspaces/WorkspaceReportPanel';
 import StatePanel from '@/components/ui/StatePanel';
+
+const PanelSkeleton = () => (
+  <div className="glass-card h-44 animate-pulse rounded-2xl border border-border bg-surface/50" aria-hidden="true" />
+);
+
+const HashWorkbenchPanel = dynamic(() => import('@/components/workspaces/HashWorkbenchPanel'), {
+  ssr: false,
+  loading: PanelSkeleton,
+});
+const TransformationPipeline = dynamic(() => import('@/components/workspaces/TransformationPipeline'), {
+  ssr: false,
+  loading: PanelSkeleton,
+});
+const CompareToolsPanel = dynamic(() => import('@/components/workspaces/CompareToolsPanel'), {
+  ssr: false,
+  loading: PanelSkeleton,
+});
 import {
   WORKSPACE_ICON_FALLBACK,
   workspaceIcons,
@@ -118,7 +133,7 @@ export default function WorkspaceClient({ workspace, tools }: WorkspaceClientPro
         workspace.id === 'secret-scanner' ||
         workspace.id === 'file-triage-ioc'
       ) && (
-        <aside className="rounded-2xl border border-[color:var(--accent-border)] bg-[color:var(--accent-soft)] p-4 text-sm text-muted-foreground">
+        <aside aria-label="Privacy notice" className="rounded-2xl border border-[color:var(--accent-border)] bg-[color:var(--accent-soft)] p-4 text-sm text-muted-foreground">
           {workspace.id === 'password-security'
             ? 'Password inputs and generated values remain in browser memory and are excluded from history, reports, analytics, localStorage, exports, and Cloud Sync. Optional HIBP checks send only a five-character SHA-1 prefix, receive a parsed range, and keep suffix matching local.'
             : workspace.id === 'jwt-inspector'

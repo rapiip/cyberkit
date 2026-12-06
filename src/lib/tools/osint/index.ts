@@ -1,4 +1,4 @@
-import type { ToolDefinition } from '../types';
+import type { Finding, ToolDefinition, ToolResultItem } from '../types';
 import { LOCAL_ANALYSIS_MAX_FILE_BYTES, scanSecretsInText } from '@/lib/security/local-analysis';
 import { asString, assertFiles, optionalString } from '../validation';
 
@@ -69,11 +69,15 @@ export const githubSecretTool: ToolDefinition = {
       .split(/\r?\n/)
       .map((line) => line.trim().toLowerCase())
       .filter(Boolean);
+    const parsedEntropy =
+      inputs.minEntropy === '' || inputs.minEntropy === undefined || inputs.minEntropy === null
+        ? 3.2
+        : Number(inputs.minEntropy);
     const options = {
       allowlist,
       ignoreComments: Boolean(inputs.ignoreComments ?? true),
       ignoreTestFixtures: Boolean(inputs.ignoreFixtures ?? true),
-      minEntropy: Math.max(0, Number(inputs.minEntropy) || 3.2),
+      minEntropy: Number.isFinite(parsedEntropy) ? Math.max(0, parsedEntropy) : 3.2,
     };
 
     const findings = [];
@@ -98,11 +102,25 @@ export const githubSecretTool: ToolDefinition = {
       findings.push(...scanSecretsInText(source.file.name, text, options));
     }
 
+    const structuredFindings: Finding[] = findings.map((finding) => ({
+      id: `secret-${finding.ruleId}`,
+      title: `Potential ${finding.type} exposed`,
+      severity: finding.confidence === 'high' ? 'high' : 'medium',
+      confidence: finding.confidence,
+      evidence: `${finding.location} — redacted preview: ${finding.maskedPreview}`,
+      remediation: 'Rotate the exposed credential immediately, remove it from source history, and store secrets in a vault or environment variables.',
+      source: 'github-secret',
+      references: ['https://owasp.org/www-community/vulnerabilities/Use_of_hard-coded_password'],
+    }));
     const raw = findings.length
       ? findings.map((finding) => `[${finding.location}] ${finding.type} (${finding.confidence}): ${finding.maskedPreview}`).join('\n')
       : 'No secrets detected';
     return {
-      success: true, summary: `${findings.length} potential secret(s) found across ${scanSources.length} source(s)`, data: { findings, count: findings.length }, rawOutput: raw,
+      success: true,
+      summary: `${findings.length} potential secret(s) found across ${scanSources.length} source(s)`,
+      data: { findings, count: findings.length },
+      rawOutput: raw,
+      findings: structuredFindings,
       severity: findings.length > 0 ? 'high' : undefined,
       explanation: 'Scanning runs locally in the browser. Findings are redacted by default, deduplicated, filtered with entropy thresholds, and can ignore comments or test fixtures to reduce false positives.',
       items: findings.length
@@ -123,7 +141,7 @@ export const cveLookupTool: ToolDefinition = {
   slug: 'cve-lookup',
   name: 'CVE & KEV Lookup',
   category: 'osint',
-  description: 'Search the NVD CVE API and enrich matching vulnerabilities with CISA Known Exploited Vulnerabilities (KEV) catalog data when available.',
+  description: 'Search the NVD CVE API and enrich matching vulnerabilities with CISA KEV status, FIRST EPSS exploitation probability, and OSV.dev affected open-source packages.',
   shortDescription: 'Search CVEs and known exploited status',
   tags: ['cve', 'nvd', 'cisa', 'kev', 'vulnerability', 'exploit'],
   difficulty: 'intermediate',
@@ -155,28 +173,44 @@ export const cveLookupTool: ToolDefinition = {
     { id: 'resultsPerPage', label: 'Results Per Page', type: 'number', defaultValue: 10, helperText: '1-50 results per request' },
     { id: 'startIndex', label: 'Start Index', type: 'number', defaultValue: 0, helperText: 'Use the Next Start Index item to load the next page' },
   ],
-  execute: async (inputs) => {
+  execute: async (inputs, context) => {
     const query = asString(inputs.query, 'CVE ID or keyword', 120).trim();
     const severity = (inputs.severity as string) || '';
     const kevOnly = Boolean(inputs.kevOnly);
     const ransomwareOnly = Boolean(inputs.ransomwareOnly);
-    const resultsPerPage = Math.max(1, Math.min(Number(inputs.resultsPerPage) || 10, 50));
-    const startIndex = Math.max(0, Number(inputs.startIndex) || 0);
+    const resultsPerPage = Math.max(1, Math.min(Math.floor(Number(inputs.resultsPerPage) || 10), 50));
+    const startIndex = Math.max(0, Math.floor(Number(inputs.startIndex) || 0));
 
     try {
       const response = await fetch('/api/cve', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ query, severity, kevOnly, ransomwareOnly, resultsPerPage, startIndex }),
+        signal: context?.signal,
       });
 
-      const resData = await response.json();
-      if (!resData.success) {
+      interface CveApiResponse extends Record<string, unknown> {
+        success?: boolean;
+        error?: string;
+        message?: string;
+        vulnerabilities?: unknown[];
+        kevCatalogAvailable?: boolean;
+        nextStartIndex?: number | null;
+        startIndex?: number;
+      }
+      let resData: CveApiResponse | null = null;
+      try {
+        resData = (await response.json()) as CveApiResponse;
+      } catch {
+        resData = null;
+      }
+      if (!response.ok || !resData?.success) {
+        const message = resData?.message || resData?.error || `CVE lookup failed (HTTP ${response.status})`;
         return {
           success: false,
-          summary: resData.error || 'CVE lookup failed',
+          summary: message,
           data: {},
-          rawOutput: `Error: ${resData.error || 'NVD/CISA lookup failed'}`,
+          rawOutput: `Error: ${message}`,
         };
       }
 
@@ -185,6 +219,8 @@ export const cveLookupTool: ToolDefinition = {
         description: string;
         published?: string;
         cvss?: { baseScore?: number; baseSeverity?: string; vectorString?: string } | null;
+        epss?: { score: number; percentile: number; date?: string | null } | null;
+        osvPackages?: Array<{ ecosystem: string; package: string; fixedVersions: string[] }>;
         weaknesses?: string[];
         references?: { url: string }[];
         cisaKev?: {
@@ -202,51 +238,89 @@ export const cveLookupTool: ToolDefinition = {
               const cvss = vuln.cvss
                 ? `${vuln.cvss.baseSeverity || 'UNKNOWN'} ${vuln.cvss.baseScore ?? 'N/A'} (${vuln.cvss.vectorString || 'no vector'})`
                 : 'No CVSS data';
-              return `${vuln.id}
-CVSS: ${cvss}
-CISA KEV: ${vuln.cisaKev ? `YES - added ${vuln.cisaKev.dateAdded}` : 'No'}
-Published: ${vuln.published || 'N/A'}
-Description: ${vuln.description}
-References:
-${(vuln.references || []).slice(0, 5).map((ref) => `- ${ref.url}`).join('\n') || '- N/A'}`;
+              const epssLine = vuln.epss
+                ? `FIRST EPSS: ${(vuln.epss.score * 100).toFixed(2)}% probability (percentile ${(vuln.epss.percentile * 100).toFixed(1)}%)`
+                : null;
+              const osvLine =
+                vuln.osvPackages && vuln.osvPackages.length > 0
+                  ? `OSV.dev Affected Packages:\n${vuln.osvPackages
+                      .map((pkg) => `- ${pkg.ecosystem}/${pkg.package}${pkg.fixedVersions.length ? ` (fixed: ${pkg.fixedVersions.slice(0, 3).join(', ')})` : ''}`)
+                      .join('\n')}`
+                  : null;
+              return [
+                vuln.id,
+                `CVSS: ${cvss}`,
+                `CISA KEV: ${vuln.cisaKev ? `YES - added ${vuln.cisaKev.dateAdded}` : 'No'}`,
+                epssLine,
+                `Published: ${vuln.published || 'N/A'}`,
+                `Description: ${vuln.description}`,
+                osvLine,
+                `References:\n${(vuln.references || []).slice(0, 5).map((ref) => `- ${ref.url}`).join('\n') || '- N/A'}`,
+              ]
+                .filter(Boolean)
+                .join('\n');
             })
             .join('\n\n----------------------------------------\n\n')
         : 'No CVEs found for this query.';
 
-      const items = vulnerabilities.flatMap((vuln) => {
-        const cvssStatus =
-          (vuln.cvss?.baseScore || 0) >= 9
-            ? 'fail'
-            : (vuln.cvss?.baseScore || 0) >= 7
-            ? 'warn'
-            : 'info';
-        return [
+      const findings: Finding[] = [];
+      const items: ToolResultItem[] = vulnerabilities.flatMap((vuln) => {
+        const score = vuln.cvss?.baseScore || 0;
+        const cvssStatus = score >= 9 ? 'fail' : score >= 7 ? 'warn' : 'info';
+        if (vuln.cisaKev || score >= 7) {
+          findings.push({
+            id: vuln.id.toLowerCase(),
+            title: `${vuln.id}${vuln.cisaKev ? ' (CISA KEV)' : ''}`,
+            severity: vuln.cisaKev || score >= 9 ? 'critical' : 'high',
+            confidence: 'high',
+            evidence: `${vuln.cvss ? `CVSS ${vuln.cvss.baseSeverity ?? ''} ${score}` : 'CVSS N/A'}${vuln.epss ? ` | EPSS ${(vuln.epss.score * 100).toFixed(1)}%` : ''} — ${vuln.description.slice(0, 220)}`,
+            remediation: vuln.cisaKev?.requiredAction || 'Apply vendor patches or compensating controls for affected versions.',
+            source: 'cve-lookup',
+            references: (vuln.references || []).slice(0, 3).map((ref) => ref.url),
+          });
+        }
+        const rows: ToolResultItem[] = [
           {
             label: vuln.id,
             value: vuln.cvss
               ? `${vuln.cvss.baseSeverity || 'UNKNOWN'} ${vuln.cvss.baseScore ?? 'N/A'}`
               : 'No CVSS score',
-            status: vuln.cisaKev ? 'fail' as const : cvssStatus as 'warn' | 'fail' | 'info',
+            status: vuln.cisaKev ? 'fail' : cvssStatus,
           },
           {
             label: `${vuln.id} KEV`,
             value: vuln.cisaKev ? 'Known exploited in CISA KEV' : 'Not listed in CISA KEV',
-            status: vuln.cisaKev ? 'fail' as const : 'info' as const,
+            status: vuln.cisaKev ? 'fail' : 'info',
           },
         ];
+        if (vuln.epss) {
+          rows.push({
+            label: `${vuln.id} EPSS`,
+            value: `${(vuln.epss.score * 100).toFixed(2)}% (p${Math.round(vuln.epss.percentile * 100)})`,
+            status: vuln.epss.score >= 0.5 ? 'fail' : vuln.epss.score >= 0.1 ? 'warn' : 'info',
+          });
+        }
+        if (vuln.osvPackages && vuln.osvPackages.length > 0) {
+          rows.push({
+            label: `${vuln.id} OSV`,
+            value: vuln.osvPackages.slice(0, 4).map((p) => `${p.ecosystem}/${p.package}`).join(', '),
+            status: 'warn',
+          });
+        }
+        return rows;
       });
       if (resData.kevCatalogAvailable === false && (kevOnly || ransomwareOnly)) {
         items.unshift({
           label: 'KEV Catalog',
           value: 'CISA KEV catalog was unavailable, so KEV filters could not be applied reliably',
-          status: 'warn' as const,
+          status: 'warn',
         });
       }
       if (typeof resData.nextStartIndex === 'number') {
         items.push({
           label: 'Next Start Index',
           value: String(resData.nextStartIndex),
-          status: 'info' as const,
+          status: 'info',
         });
       }
 
@@ -256,10 +330,12 @@ ${(vuln.references || []).slice(0, 5).map((ref) => `- ${ref.url}`).join('\n') ||
         data: resData,
         rawOutput: raw,
         severity: vulnerabilities.some((v) => v.cisaKev) ? 'critical' : undefined,
-        explanation: 'Results come from the NVD CVE API and are enriched with CISA Known Exploited Vulnerabilities catalog matches. CISA KEV presence means there is evidence of exploitation in the wild and the item should be prioritized.',
+        explanation: 'Results come from the NVD CVE API enriched with CISA Known Exploited Vulnerabilities (KEV), FIRST EPSS 30-day exploitation probability scores, and OSV.dev affected packages for direct CVE lookups.',
         items,
+        findings,
       };
     } catch (err: unknown) {
+      if (err instanceof Error && err.name === 'AbortError') throw err;
       const message = err instanceof Error ? err.message : 'API connection failed';
       return {
         success: false,

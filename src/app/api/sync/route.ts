@@ -8,6 +8,7 @@ import {
   PublicTargetError,
   rateLimitResponse,
 } from '@/lib/server/scanner';
+import { redisCommand as sharedRedisCommand, redisConfig } from '@/lib/server/redis';
 import {
   CLOUD_SYNC_FORMAT_VERSION,
   isSyncEnvelopeExpired,
@@ -33,12 +34,6 @@ interface StoredSyncRecord {
   storageVersion: typeof SYNC_RECORD_VERSION;
   envelope: EncryptedSyncEnvelope;
   writeTokenHash: string;
-}
-
-function redisConfig() {
-  const url = process.env.UPSTASH_REDIS_REST_URL;
-  const token = process.env.UPSTASH_REDIS_REST_TOKEN;
-  return url && token ? { url: url.replace(/\/$/, ''), token } : null;
 }
 
 function retentionSeconds() {
@@ -92,8 +87,12 @@ function isStoredSyncRecord(value: unknown): value is StoredSyncRecord {
   );
 }
 
-function parseStoredValue(stored: string) {
-  return JSON.parse(stored) as unknown;
+function parseStoredValue(stored: string): unknown {
+  try {
+    return JSON.parse(stored) as unknown;
+  } catch {
+    return null;
+  }
 }
 
 function envelopeFromStoredValue(value: unknown) {
@@ -111,20 +110,8 @@ function storedRecord(envelope: EncryptedSyncEnvelope, writeTokenHash: string): 
 }
 
 async function redisCommand<T>(command: unknown[]) {
-  const config = redisConfig();
-  if (!config) throw new Error('Cloud sync storage is not configured.');
-  const response = await fetch(`${config.url}/pipeline`, {
-    method: 'POST',
-    headers: {
-      Authorization: `Bearer ${config.token}`,
-      'Content-Type': 'application/json',
-    },
-    body: JSON.stringify([command]),
-  });
-  if (!response.ok) throw new Error(`Cloud sync storage returned HTTP ${response.status}`);
-  const payload = (await response.json()) as [{ result?: T; error?: string }];
-  if (payload[0]?.error) throw new Error(payload[0].error);
-  return payload[0]?.result ?? null;
+  if (!redisConfig()) throw new Error('Cloud sync storage is not configured.');
+  return sharedRedisCommand<T>(command);
 }
 
 function serverEnvelope(envelope: EncryptedSyncEnvelope): EncryptedSyncEnvelope {

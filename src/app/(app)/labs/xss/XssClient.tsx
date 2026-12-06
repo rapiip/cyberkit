@@ -39,10 +39,17 @@ export default function XSSLab() {
     triggered: boolean;
   } | null>(null);
   const [activeChallenge, setActiveChallenge] = useState(0);
+  const [solvedLevels, setSolvedLevels] = useState<number[]>([]);
+  const [showSample, setShowSample] = useState(false);
   const [showSecure, setShowSecure] = useState(false);
   const [showMockAlert, setShowMockAlert] = useState(false);
   const dialogRef = useRef<HTMLDivElement>(null);
   const { completed, markComplete } = useLabProgress(LAB_ID);
+
+  const markLevelSolved = (level: number) => {
+    setSolvedLevels((prev) => (prev.includes(level) ? prev : [...prev, level]));
+    markComplete(LAB_ID);
+  };
 
   // Focus trap for mock alert dialog
   const handleDialogKeyDown = useCallback((e: React.KeyboardEvent) => {
@@ -86,13 +93,13 @@ export default function XSSLab() {
       .replace(/'/g, '&#39;');
 
     if (activeChallenge === 0) {
-      // Challenge 1: <script> tag XSS
-      const hasScript = /<script.*?>.*?<\/script>/i.test(payload) || /<script/i.test(payload);
+      // Challenge 1: Complete <script>...</script> element
+      const hasScript = /<script\b[^>]*>[\s\S]*?<\/script>/i.test(payload);
       if (hasScript) {
-        markComplete(LAB_ID);
+        markLevelSolved(1);
         setResult({
           success: true,
-          message: '🎉 Level 1 Solved! Basic Script tag injection discovered! The browser parsed the input directly as HTML and prepared script execution.',
+          message: 'Level 1 Solved! Basic script tag injection discovered. The browser parsed the input directly as HTML and prepared script execution.',
           output: payload,
           escapedOutput: escaped,
           triggered: true,
@@ -101,20 +108,20 @@ export default function XSSLab() {
       } else {
         setResult({
           success: false,
-          message: 'Pattern not detected. Review how raw script-like markup differs from escaped text.',
+          message: 'Pattern not detected. Provide a complete <script>...</script> element to observe how raw script markup differs from escaped text.',
           output: payload,
           escapedOutput: escaped,
           triggered: false,
         });
       }
     } else if (activeChallenge === 1) {
-      // Challenge 2: onerror event handler
-      const hasOnerror = /<img.*?onerror\s*=\s*/i.test(payload) || /onerror\s*=/i.test(payload);
+      // Challenge 2: HTML element with onerror event handler attribute
+      const hasOnerror = /<[a-z][^>]*\bonerror\s*=\s*[^\s>]+/i.test(payload);
       if (hasOnerror) {
-        markComplete(LAB_ID);
+        markLevelSolved(2);
         setResult({
           success: true,
-          message: '🎉 Level 2 Solved! Event Handler Injection Successful! The image failed to load, triggering the onerror event code.',
+          message: 'Level 2 Solved! Event Handler Injection Successful. The broken image triggered the inline onerror attribute.',
           output: payload,
           escapedOutput: escaped,
           triggered: true,
@@ -123,20 +130,20 @@ export default function XSSLab() {
       } else {
         setResult({
           success: false,
-          message: 'Pattern not detected. Review why event-handler attributes must never be trusted from user input.',
+          message: 'Pattern not detected. Include an HTML tag with an onerror=... event handler (for example <img src=x onerror=alert("XSS")>).',
           output: payload,
           escapedOutput: escaped,
           triggered: false,
         });
       }
     } else if (activeChallenge === 2) {
-      // Challenge 3: SVG onload
-      const hasSvg = /<svg.*?onload\s*=\s*/i.test(payload) || /<svg/i.test(payload);
+      // Challenge 3: SVG element with onload event handler
+      const hasSvg = /<svg\b[^>]*\bonload\s*=\s*[^\s>]+/i.test(payload);
       if (hasSvg) {
-        markComplete(LAB_ID);
+        markLevelSolved(3);
         setResult({
           success: true,
-          message: '🎉 Level 3 Solved! SVG onload injection successful! Modern browsers parse inline SVG elements and execute embedded onload triggers.',
+          message: 'Level 3 Solved! SVG onload injection successful. Modern browsers parse inline SVG elements and execute embedded onload triggers.',
           output: payload,
           escapedOutput: escaped,
           triggered: true,
@@ -145,7 +152,7 @@ export default function XSSLab() {
       } else {
         setResult({
           success: false,
-          message: 'Pattern not detected. Review why SVG content should be sanitized before rendering.',
+          message: 'Pattern not detected. Include an inline <svg> element with an onload=... handler.',
           output: payload,
           escapedOutput: escaped,
           triggered: false,
@@ -173,7 +180,7 @@ export default function XSSLab() {
         </p>
       </motion.div>
 
-      <div className="glass-card p-4 flex items-start gap-3 text-xs" role="alert">
+      <div className="glass-card p-4 flex items-start gap-3 text-xs" role="note">
         <AlertTriangle size={16} className="text-cyber-amber shrink-0 mt-0.5" />
         <span className="text-muted-foreground">
           <strong className="text-cyber-amber">Safe Sandbox.</strong> No scripts are actually executed against your machine. XSS payloads are analyzed in a sandboxed environment.
@@ -187,31 +194,39 @@ export default function XSSLab() {
         <div className="lg:col-span-4 space-y-4">
           <h2 className="text-sm font-semibold text-foreground">Challenge Tasks</h2>
           <div className="space-y-3">
-            {challenges.map((c, i) => (
-              <button
-                key={i}
-                onClick={() => {
-                  setActiveChallenge(i);
-                  setResult(null);
-                  setInput('');
-                }}
-                className={`w-full text-left bg-surface border rounded-xl p-4 transition-all ${
-                  activeChallenge === i 
-                    ? 'border-[color:var(--accent-border)] bg-[color:var(--accent-soft)]' 
-                    : 'border-border hover:border-border-bright'
-                }`}
-              >
-                <div className="flex items-center gap-2 mb-2">
-                  <span className={`text-xs font-mono font-bold px-2 py-0.5 rounded ${
-                    activeChallenge === i ? 'border-[color:var(--accent-border)] bg-[color:var(--accent-soft)] text-cyber-amber' : 'bg-muted text-muted-foreground'
-                  }`}>
-                    Level {c.level}
-                  </span>
-                  <span className="text-sm font-medium text-foreground">{c.title}</span>
-                </div>
-                <p className="text-xs text-muted-foreground leading-relaxed">{c.hint}</p>
-              </button>
-            ))}
+            {challenges.map((c, i) => {
+              const levelSolved = solvedLevels.includes(c.level);
+              return (
+                <button
+                  key={c.level}
+                  type="button"
+                  onClick={() => {
+                    setActiveChallenge(i);
+                    setResult(null);
+                    setInput('');
+                    setShowSample(false);
+                  }}
+                  className={`w-full text-left bg-surface border rounded-xl p-4 transition-all ${
+                    activeChallenge === i
+                      ? 'border-[color:var(--accent-border)] bg-[color:var(--accent-soft)]'
+                      : 'border-border hover:border-border-bright'
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-2 mb-2">
+                    <div className="flex items-center gap-2">
+                      <span className={`text-xs font-mono font-bold px-2 py-0.5 rounded ${
+                        activeChallenge === i ? 'border-[color:var(--accent-border)] bg-[color:var(--accent-soft)] text-cyber-amber' : 'bg-muted text-muted-foreground'
+                      }`}>
+                        Level {c.level}
+                      </span>
+                      <span className="text-sm font-medium text-foreground">{c.title}</span>
+                    </div>
+                    {levelSolved && <CheckCircle size={14} className="shrink-0 text-status-pass" aria-label={`Level ${c.level} solved`} />}
+                  </div>
+                  <p className="text-xs text-muted-foreground leading-relaxed">{c.hint}</p>
+                </button>
+              );
+            })}
           </div>
         </div>
 
@@ -222,9 +237,24 @@ export default function XSSLab() {
               <Code size={16} className="text-cyber-amber" /> Vulnerable Input Field
             </h2>
             
-            <div className="space-y-4">
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                handleSubmit();
+              }}
+              className="space-y-4"
+            >
               <div>
-                <label htmlFor="xss-input" className="text-xs font-semibold text-muted-foreground uppercase tracking-wider mb-2 block">HTML Training Input</label>
+                <div className="flex items-center justify-between mb-2">
+                  <label htmlFor="xss-input" className="text-xs font-semibold text-muted-foreground uppercase tracking-wider block">HTML Training Input</label>
+                  <button
+                    type="button"
+                    onClick={() => setShowSample((prev) => !prev)}
+                    className="text-xs text-cyber-amber hover:text-foreground font-medium"
+                  >
+                    {showSample ? 'Hide Sample Payload' : 'Show Sample Payload'}
+                  </button>
+                </div>
                 <textarea 
                   id="xss-input"
                   value={input} 
@@ -233,15 +263,27 @@ export default function XSSLab() {
                   rows={3}
                   className="input-cyber p-3 text-xs font-mono" 
                 />
+                {showSample && (
+                  <div className="mt-2 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border bg-[color:var(--panel-subtle)] px-3 py-2 text-xs">
+                    <code className="font-mono text-cyber-amber">{challenges[activeChallenge].payload}</code>
+                    <button
+                      type="button"
+                      onClick={() => setInput(challenges[activeChallenge].payload)}
+                      className="rounded border border-border px-2 py-0.5 text-xs text-foreground hover:border-border-bright"
+                    >
+                      Fill payload
+                    </button>
+                  </div>
+                )}
               </div>
               
               <button 
-                onClick={handleSubmit} 
+                type="submit"
                 className="btn-cyber btn-secondary w-full text-sm text-cyber-amber"
               >
                 <Play size={14} fill="currentColor" /> Submit Input Form
               </button>
-            </div>
+            </form>
 
             {/* Simulation Results */}
             <AnimatePresence>
@@ -292,6 +334,7 @@ export default function XSSLab() {
                 <Shield size={16} className="text-status-pass" /> Secure Fix Comparison
               </h2>
               <button 
+                type="button"
                 onClick={() => setShowSecure(!showSecure)} 
                 className="text-xs text-cyber-cyan hover:text-foreground font-semibold"
               >
@@ -357,13 +400,14 @@ function escapeHtml(str) {
             >
               <div className="flex items-center gap-3 text-cyber-amber font-mono text-sm border-b border-border pb-2">
                 <Terminal size={18} />
-                <span>localhost:3000 says</span>
+                <span>sandbox.example says</span>
               </div>
               <p className="text-sm font-semibold text-foreground text-center py-2">
                 &quot;XSS&quot;
               </p>
               <div className="flex justify-end pt-2">
                 <button
+                  type="button"
                   onClick={() => setShowMockAlert(false)}
                   className="btn-cyber btn-secondary btn-sm text-cyber-amber font-mono"
                   autoFocus

@@ -128,7 +128,7 @@ export default function StoredXssClient() {
         </p>
       </motion.div>
 
-      <div className="glass-card flex items-start gap-3 border-status-warn/20 p-4 text-xs" role="alert">
+      <div className="glass-card flex items-start gap-3 border-status-warn/20 p-4 text-xs" role="note">
         <AlertTriangle size={16} className="mt-0.5 shrink-0 text-cyber-amber" />
         <span className="text-muted-foreground">
           <strong className="text-cyber-amber">Simulation only.</strong> Entries stay in this tab&apos;s memory and are
@@ -145,7 +145,13 @@ export default function StoredXssClient() {
               <Code size={16} className="text-cyber-blue" /> Post to the guestbook
             </h2>
 
-            <div className="space-y-3">
+            <form
+              onSubmit={(event) => {
+                event.preventDefault();
+                handleSubmit();
+              }}
+              className="space-y-3"
+            >
               <div>
                 <label htmlFor="stored-author" className="mb-1.5 block text-xs font-semibold uppercase tracking-wider text-muted-foreground">
                   Display name
@@ -172,7 +178,7 @@ export default function StoredXssClient() {
                 />
               </div>
 
-              <button type="button" onClick={handleSubmit} className="btn-cyber btn-secondary w-full text-sm text-cyber-blue">
+              <button type="submit" className="btn-cyber btn-secondary w-full text-sm text-cyber-blue">
                 <Database size={14} /> Store comment
               </button>
 
@@ -191,7 +197,7 @@ export default function StoredXssClient() {
                   ))}
                 </div>
               </div>
-            </div>
+            </form>
           </div>
 
           <div className="glass-card space-y-3 p-5">
@@ -258,6 +264,11 @@ export default function StoredXssClient() {
                     <p className="break-words font-mono text-xs text-muted-foreground">
                       {encodeOutput ? escapeHtml(entry.body) : entry.body}
                     </p>
+                    {encodeOutput && signals.length > 0 && (
+                      <p className="mt-1.5 text-[11px] text-status-pass">
+                        HTML-escaped source (rendered safely as literal text in the browser)
+                      </p>
+                    )}
                     {active && (
                       <p className="mt-2 flex items-center gap-1.5 text-xs text-status-fail">
                         <AlertTriangle size={12} />

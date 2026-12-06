@@ -46,7 +46,7 @@ interface LookupResult {
 export default function IdorClient() {
   const { completed, markComplete } = useLabProgress(LAB_ID);
   const [invoiceId, setInvoiceId] = useState('1001');
-  const [enforceOwnership, setEnforceOwnership] = useState(true);
+  const [enforceOwnership, setEnforceOwnership] = useState(false);
   const [result, setResult] = useState<LookupResult | null>(null);
 
   const handleRequest = () => {
@@ -113,7 +113,7 @@ export default function IdorClient() {
 
   const resetLab = () => {
     setInvoiceId('1001');
-    setEnforceOwnership(true);
+    setEnforceOwnership(false);
     setResult(null);
   };
 
@@ -136,7 +136,7 @@ export default function IdorClient() {
         </p>
       </motion.div>
 
-      <div className="glass-card flex items-start gap-3 border-status-warn/20 p-4 text-xs" role="alert">
+      <div className="glass-card flex items-start gap-3 border-status-warn/20 p-4 text-xs" role="note">
         <AlertTriangle size={16} className="mt-0.5 shrink-0 text-cyber-amber" />
         <span className="text-muted-foreground">
           <strong className="text-cyber-amber">Simulation only.</strong> The invoice table is a hardcoded local fixture.
@@ -167,21 +167,28 @@ export default function IdorClient() {
               <FileText size={16} className="text-cyber-green" /> Request an invoice
             </h2>
 
-            <label htmlFor="idor-id" className="mb-1.5 block text-xs font-semibold uppercase tracking-wider text-muted-foreground">
-              GET /api/invoices/&#123;id&#125;
-            </label>
-            <div className="flex gap-2">
-              <input
-                id="idor-id"
-                value={invoiceId}
-                onChange={(event) => setInvoiceId(event.target.value)}
-                inputMode="numeric"
-                className="input-cyber flex-1 p-2.5 font-mono text-xs"
-              />
-              <button type="button" onClick={handleRequest} className="btn-cyber btn-secondary px-4 text-xs text-cyber-green">
-                Send
-              </button>
-            </div>
+            <form
+              onSubmit={(event) => {
+                event.preventDefault();
+                handleRequest();
+              }}
+            >
+              <label htmlFor="idor-id" className="mb-1.5 block text-xs font-semibold uppercase tracking-wider text-muted-foreground">
+                GET /api/invoices/&#123;id&#125;
+              </label>
+              <div className="flex gap-2">
+                <input
+                  id="idor-id"
+                  value={invoiceId}
+                  onChange={(event) => setInvoiceId(event.target.value)}
+                  inputMode="numeric"
+                  className="input-cyber flex-1 p-2.5 font-mono text-xs"
+                />
+                <button type="submit" className="btn-cyber btn-secondary px-4 text-xs text-cyber-green">
+                  Send
+                </button>
+              </div>
+            </form>
 
             <div className="mt-3 flex flex-wrap gap-1.5">
               {INVOICES.map((invoice) => (
@@ -322,11 +329,6 @@ export default function IdorClient() {
                   Invoice {result.requestedId} belongs to a different owner. Switching the ownership check on blocks the
                   same request with 403 while keeping the legitimate read working.
                 </p>
-                {!completed && (
-                  <button type="button" onClick={() => markComplete(LAB_ID)} className="btn-cyber btn-secondary text-xs">
-                    Mark this scenario as solved
-                  </button>
-                )}
               </motion.div>
             )}
           </AnimatePresence>

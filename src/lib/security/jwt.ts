@@ -95,6 +95,13 @@ function maskValue(value: unknown): unknown {
     return `${value.slice(0, 2)}***${value.slice(-2)}`;
   }
   if (Array.isArray(value)) return value.map(maskValue);
+  if (value && typeof value === 'object') return redactClaims(value as Record<string, unknown>);
+  return value;
+}
+
+function redactUnknown(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(redactUnknown);
+  if (value && typeof value === 'object') return redactClaims(value as Record<string, unknown>);
   return value;
 }
 
@@ -103,10 +110,7 @@ function redactClaims(payload: Record<string, unknown>): Record<string, unknown>
   return Object.fromEntries(
     Object.entries(payload).map(([key, value]) => {
       if (sensitiveKey.test(key)) return [key, maskValue(value)];
-      if (value && typeof value === 'object' && !Array.isArray(value)) {
-        return [key, redactClaims(value as Record<string, unknown>)];
-      }
-      return [key, value];
+      return [key, redactUnknown(value)];
     })
   );
 }
@@ -118,10 +122,23 @@ const STRONG_JWT_ALGORITHMS = new Set([
   'ES256', 'ES384', 'ES512',
   'EdDSA',
 ]);
+const VERIFIABLE_JWT_ALGORITHMS = new Set([
+  'HS256', 'HS384', 'HS512',
+  'RS256', 'RS384', 'RS512',
+  'PS256', 'PS384', 'PS512',
+  'ES256', 'ES384', 'ES512',
+]);
 const DEPRECATED_JWT_ALGORITHMS = new Set(['HS1', 'RS1', 'ES1', 'MD5']);
 
 function pemToBytes(pem: string): Uint8Array {
-  const normalized = pem
+  const trimmed = pem.trim();
+  if (/-----BEGIN RSA PUBLIC KEY-----/i.test(trimmed)) {
+    throw new Error('PKCS#1 RSA PUBLIC KEY PEM is not directly supported by WebCrypto; convert it to SubjectPublicKeyInfo (BEGIN PUBLIC KEY) format.');
+  }
+  if (/-----BEGIN CERTIFICATE-----/i.test(trimmed)) {
+    throw new Error('X.509 CERTIFICATE PEM was provided; extract the SPKI public key (BEGIN PUBLIC KEY) or paste a JWKS.');
+  }
+  const normalized = trimmed
     .replace(/-----BEGIN PUBLIC KEY-----/g, '')
     .replace(/-----END PUBLIC KEY-----/g, '')
     .replace(/\s+/g, '');
@@ -133,15 +150,52 @@ function pemToBytes(pem: string): Uint8Array {
   }
 }
 
-function algorithmParameters(algorithm: string) {
-  const hash = algorithm.endsWith('256')
-    ? 'SHA-256'
-    : algorithm.endsWith('384')
-      ? 'SHA-384'
-      : algorithm.endsWith('512')
-        ? 'SHA-512'
-        : null;
-  return hash;
+function algorithmHash(algorithm: string): 'SHA-256' | 'SHA-384' | 'SHA-512' | null {
+  if (algorithm.endsWith('256')) return 'SHA-256';
+  if (algorithm.endsWith('384')) return 'SHA-384';
+  if (algorithm.endsWith('512')) return 'SHA-512';
+  return null;
+}
+
+function ecdsaCurveForAlg(algorithm: string): 'P-256' | 'P-384' | 'P-521' | null {
+  if (algorithm === 'ES256') return 'P-256';
+  if (algorithm === 'ES384') return 'P-384';
+  if (algorithm === 'ES512') return 'P-521';
+  return null;
+}
+
+function pssSaltLength(hash: 'SHA-256' | 'SHA-384' | 'SHA-512'): number {
+  if (hash === 'SHA-256') return 32;
+  if (hash === 'SHA-384') return 48;
+  return 64;
+}
+
+function selectJwk(
+  jwksJson: string,
+  kid: unknown,
+  expectedKty: 'RSA' | 'EC'
+): JsonWebKey & { kid?: string; use?: string } {
+  const parsed = JSON.parse(jwksJson) as {
+    keys?: Array<JsonWebKey & { kid?: string; use?: string }>;
+  };
+  if (!Array.isArray(parsed.keys) || parsed.keys.length === 0) {
+    throw new Error('JWKS must contain a non-empty keys array.');
+  }
+  const sigCandidates = parsed.keys.filter(
+    (candidate) => candidate.use !== 'enc' && (!candidate.kty || candidate.kty === expectedKty)
+  );
+  if (typeof kid === 'string' && kid.length > 0) {
+    const matched = sigCandidates.find((candidate) => candidate.kid === kid);
+    if (!matched) {
+      throw new Error(`No ${expectedKty} signing key with kid="${kid}" found in JWKS.`);
+    }
+    return matched;
+  }
+  const fallback = sigCandidates.find((candidate) => candidate.use === 'sig') ?? sigCandidates[0];
+  if (!fallback) {
+    throw new Error(`JWKS does not contain a compatible ${expectedKty} verification key.`);
+  }
+  return fallback;
 }
 
 async function verifySignature(
@@ -153,14 +207,19 @@ async function verifySignature(
 ): Promise<{ status: JwtVerificationStatus; message: string }> {
   const requested = Boolean(options.secret || options.publicKeyPem || options.jwksJson);
   if (!requested) return { status: 'not-requested', message: 'Signature was not verified.' };
-  if (algorithm === 'none') return { status: 'failed', message: 'Unsigned tokens cannot pass signature verification.' };
+  if (algorithm.toLowerCase() === 'none') {
+    return { status: 'failed', message: 'Unsigned tokens cannot pass signature verification.' };
+  }
 
-  const hash = algorithmParameters(algorithm);
-  if (!hash) return { status: 'unsupported', message: `Verification for ${algorithm} is not supported.` };
+  const hash = algorithmHash(algorithm);
+  if (!hash || !VERIFIABLE_JWT_ALGORITHMS.has(algorithm)) {
+    return { status: 'unsupported', message: `Verification for ${algorithm} is not supported.` };
+  }
 
   try {
     let key: CryptoKey;
     let verifyAlgorithm: AlgorithmIdentifier | RsaPssParams | EcdsaParams;
+
     if (algorithm.startsWith('HS')) {
       if (!options.secret) return { status: 'failed', message: `${algorithm} requires a shared secret.` };
       key = await crypto.subtle.importKey(
@@ -171,17 +230,11 @@ async function verifySignature(
         ['verify']
       );
       verifyAlgorithm = { name: 'HMAC' };
-    } else if (algorithm.startsWith('RS')) {
-      const importAlgorithm = { name: 'RSASSA-PKCS1-v1_5', hash };
+    } else if (algorithm.startsWith('RS') || algorithm.startsWith('PS')) {
+      const algName = algorithm.startsWith('PS') ? 'RSA-PSS' : 'RSASSA-PKCS1-v1_5';
+      const importAlgorithm = { name: algName, hash };
       if (options.jwksJson) {
-        const parsed = JSON.parse(options.jwksJson) as {
-          keys?: Array<JsonWebKey & { kid?: string; use?: string }>;
-        };
-        if (!Array.isArray(parsed.keys)) throw new Error('JWKS must contain a keys array.');
-        const jwk = parsed.keys.find((candidate) =>
-          typeof kid === 'string' ? candidate.kid === kid : candidate.use === 'sig'
-        ) ?? parsed.keys[0];
-        if (!jwk) throw new Error('JWKS does not contain a verification key.');
+        const jwk = selectJwk(options.jwksJson, kid, 'RSA');
         key = await crypto.subtle.importKey('jwk', jwk, importAlgorithm, false, ['verify']);
       } else if (options.publicKeyPem) {
         key = await crypto.subtle.importKey(
@@ -194,7 +247,26 @@ async function verifySignature(
       } else {
         return { status: 'failed', message: `${algorithm} requires an SPKI public key or JWKS.` };
       }
-      verifyAlgorithm = { name: 'RSASSA-PKCS1-v1_5' };
+      verifyAlgorithm = algName === 'RSA-PSS' ? { name: 'RSA-PSS', saltLength: pssSaltLength(hash) } : { name: 'RSASSA-PKCS1-v1_5' };
+    } else if (algorithm.startsWith('ES')) {
+      const namedCurve = ecdsaCurveForAlg(algorithm);
+      if (!namedCurve) return { status: 'unsupported', message: `Verification for ${algorithm} is not supported.` };
+      const importAlgorithm: EcKeyImportParams = { name: 'ECDSA', namedCurve };
+      if (options.jwksJson) {
+        const jwk = selectJwk(options.jwksJson, kid, 'EC');
+        key = await crypto.subtle.importKey('jwk', jwk, importAlgorithm, false, ['verify']);
+      } else if (options.publicKeyPem) {
+        key = await crypto.subtle.importKey(
+          'spki',
+          toArrayBuffer(pemToBytes(options.publicKeyPem)),
+          importAlgorithm,
+          false,
+          ['verify']
+        );
+      } else {
+        return { status: 'failed', message: `${algorithm} requires an EC SPKI public key or JWKS.` };
+      }
+      verifyAlgorithm = { name: 'ECDSA', hash };
     } else {
       return { status: 'unsupported', message: `Verification for ${algorithm} is not supported.` };
     }
@@ -227,7 +299,11 @@ export async function inspectJwt(token: string, options: JwtInspectionOptions = 
 
   const signature = base64UrlToBytes(signatureSegment, true);
   const now = options.nowSeconds ?? Math.floor(Date.now() / 1000);
-  const skew = Math.min(Math.max(options.clockSkewSeconds ?? 60, 0), 3600);
+  const rawSkew = options.clockSkewSeconds;
+  const skew =
+    typeof rawSkew === 'number' && Number.isFinite(rawSkew)
+      ? Math.min(Math.max(Math.trunc(rawSkew), 0), 3600)
+      : 60;
   const exp = numericClaim(payload, 'exp');
   const nbf = numericClaim(payload, 'nbf');
   const iat = numericClaim(payload, 'iat');
@@ -237,23 +313,49 @@ export async function inspectJwt(token: string, options: JwtInspectionOptions = 
   const aud = audienceClaim(payload);
   const warnings: JwtWarning[] = [];
 
-  if (algorithm === 'none') {
-    warnings.push({ id: 'alg-none', message: 'alg=none declares an unsigned token.', severity: 'critical' });
-    if (signature.length > 0) throw new Error('alg=none token must have an empty signature segment.');
+  if (algorithm.toLowerCase() === 'none') {
+    warnings.push({
+      id: 'alg-none',
+      message:
+        signature.length > 0
+          ? `alg=${algorithm} declares an unsigned token yet includes a non-empty signature segment.`
+          : `alg=${algorithm} declares an unsigned token.`,
+      severity: 'critical',
+    });
   } else if (!signature.length) {
     warnings.push({ id: 'missing-signature', message: 'Signed algorithm has an empty signature.', severity: 'critical' });
   }
-  if (DEPRECATED_JWT_ALGORITHMS.has(algorithm)) {
+
+  if (DEPRECATED_JWT_ALGORITHMS.has(algorithm.toUpperCase())) {
     warnings.push({ id: 'weak-algorithm', message: `Algorithm ${algorithm} is deprecated and must not be accepted.`, severity: 'high' });
-  } else if (!STRONG_JWT_ALGORITHMS.has(algorithm)) {
+  } else if (algorithm.toLowerCase() !== 'none' && !STRONG_JWT_ALGORITHMS.has(algorithm)) {
     warnings.push({ id: 'weak-algorithm', message: `Algorithm ${algorithm} is unknown or unsupported by this inspector.`, severity: 'high' });
-  } else if (!/^(HS|RS)(256|384|512)$/.test(algorithm)) {
+  } else if (algorithm.toLowerCase() !== 'none' && !VERIFIABLE_JWT_ALGORITHMS.has(algorithm)) {
     warnings.push({
       id: 'unverified-algorithm',
-      message: `Algorithm ${algorithm} is acceptable, but this inspector only verifies HS*/RS* signatures.`,
+      message: `Algorithm ${algorithm} is acceptable, but this inspector only verifies HS*/RS*/PS*/ES* signatures.`,
       severity: 'info',
     });
   }
+
+  // Header injection & key-confusion risk indicators
+  for (const dangerousHeader of ['jku', 'x5u', 'jwk'] as const) {
+    if (header[dangerousHeader] !== undefined) {
+      warnings.push({
+        id: `header-${dangerousHeader}`,
+        message: `Token header includes "${dangerousHeader}", which can enable remote key injection or SSRF if the verifier trusts header-embedded keys.`,
+        severity: 'high',
+      });
+    }
+  }
+  if (typeof header.kid === 'string' && (/(\.\.[\\/]|['";]|--|\x00)/.test(header.kid) || header.kid.startsWith('/'))) {
+    warnings.push({
+      id: 'suspicious-kid',
+      message: 'Token "kid" header contains path-traversal or injection metacharacters.',
+      severity: 'high',
+    });
+  }
+
   if (exp === undefined) {
     warnings.push({ id: 'missing-exp', message: 'Token has no exp claim.', severity: 'medium' });
   } else if (exp < now - skew) {

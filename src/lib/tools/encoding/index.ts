@@ -1,4 +1,4 @@
-import type { ToolDefinition } from '../types';
+import type { Finding, ToolDefinition } from '../types';
 import { asString, errorResult, optionalString } from '../validation';
 import { inspectJwt } from '@/lib/security/jwt';
 import {
@@ -219,7 +219,8 @@ export const caesarCipherTool: ToolDefinition = {
   ],
   execute: async (inputs) => {
     const input = asString(inputs.input, 'Input');
-    const shift = Number(inputs.shift) || 3;
+    const parsedShift = inputs.shift === '' || inputs.shift === undefined || inputs.shift === null ? 3 : Number(inputs.shift);
+    const shift = Number.isFinite(parsedShift) ? Math.trunc(parsedShift) : 3;
     const mode = optionalString(inputs.mode, 'encrypt');
 
     if (mode === 'bruteforce') {
@@ -243,7 +244,7 @@ export const jwtDecoderTool: ToolDefinition = {
   slug: 'jwt-decoder',
   name: 'JWT Inspector',
   category: 'encoding',
-  description: 'Strictly inspect JWT structure, claims, time boundaries, algorithm risks, and optional HS/RS signatures without treating decoded tokens as verified.',
+  description: 'Strictly inspect JWT structure, claims, time boundaries, algorithm risks, and optional HS/RS/PS/ES signatures without treating decoded tokens as verified.',
   shortDescription: 'Inspect JWT claims and optional signatures',
   tags: ['jwt', 'token', 'decode', 'json', 'auth', 'bearer'],
   difficulty: 'intermediate',
@@ -254,14 +255,15 @@ export const jwtDecoderTool: ToolDefinition = {
     { id: 'token', label: 'JWT Token', type: 'textarea', placeholder: 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9...', required: true },
     { id: 'clockSkew', label: 'Clock Skew (seconds)', type: 'number', defaultValue: 60, helperText: 'Allowed clock difference (0-3600 seconds)' },
     { id: 'secret', label: 'Optional HMAC Secret', type: 'password', placeholder: 'Used only for HS256/384/512 verification' },
-    { id: 'publicKey', label: 'Optional RSA Public Key (SPKI PEM)', type: 'textarea', placeholder: '-----BEGIN PUBLIC KEY-----' },
+    { id: 'publicKey', label: 'Optional Public Key (SPKI PEM)', type: 'textarea', placeholder: '-----BEGIN PUBLIC KEY-----' },
     { id: 'jwks', label: 'Optional JWKS JSON', type: 'textarea', placeholder: '{"keys":[...]}' },
   ],
   execute: async (inputs) => {
     const token = asString(inputs.token, 'JWT token', 20_000).trim();
     try {
+      const rawSkew = inputs.clockSkew === '' || inputs.clockSkew === undefined || inputs.clockSkew === null ? 60 : Number(inputs.clockSkew);
       const inspection = await inspectJwt(token, {
-        clockSkewSeconds: Number(inputs.clockSkew) || 0,
+        clockSkewSeconds: Number.isFinite(rawSkew) ? rawSkew : 60,
         secret: typeof inputs.secret === 'string' ? inputs.secret : undefined,
         publicKeyPem: typeof inputs.publicKey === 'string' ? inputs.publicKey : undefined,
         jwksJson: typeof inputs.jwks === 'string' ? inputs.jwks : undefined,
@@ -283,11 +285,22 @@ export const jwtDecoderTool: ToolDefinition = {
         null,
         2
       );
+      const findings: Finding[] = inspection.warnings.map((warning) => ({
+        id: `jwt-${warning.id}`,
+        title: `JWT issue: ${warning.id}`,
+        severity: warning.severity,
+        confidence: 'high',
+        evidence: warning.message,
+        remediation: 'Verify JWT signatures server-side with pinned algorithms, enforce exp/nbf/iss/aud claims, and reject alg=none or untrusted header key URLs.',
+        source: 'jwt-decoder',
+        references: ['https://datatracker.ietf.org/doc/html/rfc8725'],
+      }));
       return {
         success: true,
         summary,
         data: inspection,
         rawOutput: raw,
+        findings,
         severity: inspection.warnings.some((warning) => warning.severity === 'critical')
           ? 'critical'
           : inspection.warnings.some((warning) => warning.severity === 'high')
@@ -297,7 +310,7 @@ export const jwtDecoderTool: ToolDefinition = {
               : 'info',
         explanation: 'Decoding proves only that the token structure is readable. Cryptographic authenticity is claimed only when the signature status is verified. Sensitive claim values are masked in output by default.',
         items: [
-          { label: 'Algorithm', value: inspection.algorithm, status: inspection.algorithm === 'none' ? 'fail' : 'info' },
+          { label: 'Algorithm', value: inspection.algorithm, status: inspection.algorithm.toLowerCase() === 'none' ? 'fail' : 'info' },
           { label: 'Authenticity', value: inspection.verification.status === 'verified' ? 'Cryptographically verified' : 'Not established', status: inspection.verification.status === 'verified' ? 'pass' : 'warn' },
           { label: 'Signature', value: inspection.verification.message, status: inspection.verification.status === 'verified' ? 'pass' : inspection.verification.status === 'not-requested' ? 'warn' : 'fail' },
           { label: 'Clock Skew', value: `${inspection.clockSkewSeconds} second(s)`, status: 'info' },

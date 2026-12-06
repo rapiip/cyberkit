@@ -1,3 +1,4 @@
+import { isPersistenceRestrictedTool } from '@/lib/security/privacy';
 import { allToolMetadata, type ToolMetadata } from './metadata';
 import {
   getWorkspaceById,
@@ -83,8 +84,8 @@ export interface ValueCommand {
   href: string;
 }
 
-/** Input ids a value command can target, in priority order. */
-const VALUE_INPUT_IDS = ['url', 'hostname', 'ipOrDomain', 'query', 'cidr', 'ip', 'email', 'hash', 'token'];
+/** Input ids a value command can target, in priority order. Sensitive secret/token tools are excluded. */
+const VALUE_INPUT_IDS = ['url', 'hostname', 'ipOrDomain', 'indicator', 'query', 'cidr', 'ip', 'email', 'hash'];
 
 /** Normalises a display name into a comparable token. */
 function tokenize(value: string) {
@@ -129,6 +130,7 @@ export function parseValueCommand(query: string): ValueCommand | null {
     break;
   }
   if (!tool) return null;
+  if (isPersistenceRestrictedTool(tool.id)) return null;
 
   const workspace = getWorkspaceForTool(tool.id);
   if (!workspace) return null;

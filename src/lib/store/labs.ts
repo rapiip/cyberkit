@@ -1,17 +1,16 @@
 import { create } from 'zustand';
 
-const STORAGE_KEY = 'cyberkit-lab-progress:v1';
+export const LAB_PROGRESS_STORAGE_KEY = 'cyberkit-lab-progress:v1';
 
 function readCompleted(): string[] {
   if (typeof window === 'undefined') return [];
   try {
-    const stored = localStorage.getItem(STORAGE_KEY);
+    const stored = localStorage.getItem(LAB_PROGRESS_STORAGE_KEY);
     if (!stored) return [];
     const parsed: unknown = JSON.parse(stored);
     if (!Array.isArray(parsed)) return [];
-    return parsed.filter((value): value is string => typeof value === 'string');
+    return Array.from(new Set(parsed.filter((value): value is string => typeof value === 'string')));
   } catch {
-    // Corrupt or unreadable progress is treated as "nothing completed yet".
     return [];
   }
 }
@@ -19,7 +18,7 @@ function readCompleted(): string[] {
 function writeCompleted(completed: string[]) {
   if (typeof window === 'undefined') return;
   try {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(completed));
+    localStorage.setItem(LAB_PROGRESS_STORAGE_KEY, JSON.stringify(completed));
   } catch {
     // Storage unavailable or over quota; progress stays in memory.
   }
@@ -27,6 +26,7 @@ function writeCompleted(completed: string[]) {
 
 interface LabProgressStore {
   completed: string[];
+  hydrated: boolean;
   markComplete: (labId: string) => void;
   isComplete: (labId: string) => boolean;
   resetProgress: () => void;
@@ -39,24 +39,26 @@ interface LabProgressStore {
  */
 export const useLabProgressStore = create<LabProgressStore>((set, get) => ({
   completed: [],
+  hydrated: false,
   markComplete: (labId) => {
+    if (!get().hydrated) get().loadFromStorage();
     const current = get().completed;
     if (current.includes(labId)) return;
     const completed = [...current, labId];
-    set({ completed });
+    set({ completed, hydrated: true });
     writeCompleted(completed);
   },
   isComplete: (labId) => get().completed.includes(labId),
   resetProgress: () => {
-    set({ completed: [] });
+    set({ completed: [], hydrated: true });
     if (typeof window === 'undefined') return;
     try {
-      localStorage.removeItem(STORAGE_KEY);
+      localStorage.removeItem(LAB_PROGRESS_STORAGE_KEY);
     } catch {
       // Nothing to clean up when storage is unreachable.
     }
   },
   loadFromStorage: () => {
-    set({ completed: readCompleted() });
+    set({ completed: readCompleted(), hydrated: true });
   },
 }));

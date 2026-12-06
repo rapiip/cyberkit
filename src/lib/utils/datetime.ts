@@ -1,18 +1,22 @@
 /**
- * Locale-pinned date formatting.
+ * Locale- and timezone-pinned date formatting.
  *
- * `toLocaleString()` with no locale uses the runtime default, which differs
- * between the Node server and the visitor's browser and between visitors. That
- * makes rendered output non-deterministic, so every user-facing timestamp goes
- * through these helpers instead.
+ * `toLocaleString()` with no locale or timezone uses the runtime default, which
+ * differs between the Node server and the visitor's browser and can trigger
+ * React hydration mismatches. Pinning both `en-US` and `UTC` keeps SSR and
+ * client output deterministic.
  */
 
 const dateTimeFormat = new Intl.DateTimeFormat('en-US', {
   dateStyle: 'medium',
   timeStyle: 'short',
+  timeZone: 'UTC',
 });
 
-const dateFormat = new Intl.DateTimeFormat('en-US', { dateStyle: 'medium' });
+const dateFormat = new Intl.DateTimeFormat('en-US', {
+  dateStyle: 'medium',
+  timeZone: 'UTC',
+});
 
 function toDate(value: string | number | Date | null | undefined): Date | null {
   if (value === null || value === undefined || value === '') return null;
@@ -20,13 +24,13 @@ function toDate(value: string | number | Date | null | undefined): Date | null {
   return Number.isNaN(parsed.getTime()) ? null : parsed;
 }
 
-/** Medium date plus short time, e.g. "Nov 16, 2026, 3:42 PM". */
+/** Medium date plus short UTC time, e.g. "Nov 16, 2026, 3:42 PM UTC". */
 export function formatDateTime(value: string | number | Date | null | undefined, fallback = '—'): string {
   const date = toDate(value);
-  return date ? dateTimeFormat.format(date) : fallback;
+  return date ? `${dateTimeFormat.format(date)} UTC` : fallback;
 }
 
-/** Medium date only, e.g. "Nov 16, 2026". */
+/** Medium UTC date only, e.g. "Nov 16, 2026". */
 export function formatDate(value: string | number | Date | null | undefined, fallback = '—'): string {
   const date = toDate(value);
   return date ? dateFormat.format(date) : fallback;

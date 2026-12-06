@@ -51,9 +51,10 @@
   --panel-subtle: #1c1b25;
   --accent-soft: rgba(189, 170, 255, 0.12);
   --accent-border: rgba(189, 170, 255, 0.22);
-  --sidebar-width: 260px;
+  --header-bg: rgba(24, 23, 31, 0.95);
+  --sidebar-width: 232px;
   --sidebar-collapsed: 72px;
-  --header-height: 56px;
+  --header-height: 68px;
 
   /* Radius tokens */
   --radius-sm: 5px;
@@ -65,6 +66,33 @@
   --space-section: 24px;
   --space-card: 16px;
   --space-element: 12px;
+}
+
+:root[data-theme="light"] {
+  color-scheme: light;
+  --background: #f6f6fb;
+  --foreground: #171622;
+  --surface: #ffffff;
+  --surface-hover: #efeefa;
+  --border-color: #d9d6e8;
+  --border-bright: #b6b0d1;
+  --muted: #ece9f7;
+  --muted-fg: #544e69;
+  --panel-elevated: #ffffff;
+  --panel-subtle: #f1eff9;
+  --accent-soft: rgba(103, 72, 214, 0.1);
+  --accent-border: rgba(103, 72, 214, 0.28);
+  --header-bg: rgba(255, 255, 255, 0.92);
+  --color-cyber-cyan: #5b3fd1;
+  --color-cyber-green: #167a53;
+  --color-cyber-purple: #6f42b5;
+  --color-cyber-pink: #b03a6e;
+  --color-cyber-amber: #a36210;
+  --color-cyber-red: #c23535;
+  --color-cyber-blue: #2463a6;
+  --color-status-pass: #167a53;
+  --color-status-warn: #9f5f0c;
+  --color-status-fail: #c23535;
 }
 
 .brand-mark {
@@ -158,12 +186,12 @@ html {
 @layer components {
 
 .console-header {
-  min-height: 68px;
+  min-height: var(--header-height);
   align-items: center;
   gap: 16px;
   padding: 14px 32px;
   border-bottom: 1px solid var(--border-color);
-  background: #18171ff2;
+  background: var(--header-bg);
   backdrop-filter: blur(20px) saturate(140%);
   -webkit-backdrop-filter: blur(20px) saturate(140%);
   position: sticky;
@@ -358,50 +386,6 @@ html {
   text-shadow: 0 1px 18px rgba(189, 170, 255, 0.18);
 }
 
-/* ═══════ Cyber Scanline Overlay ═══════ */
-
-.cyber-scanline {
-  position: relative;
-  overflow: hidden;
-}
-
-.cyber-scanline::before {
-  content: "";
-  position: absolute;
-  top: 0;
-  left: 0;
-  width: 100%;
-  height: 100%;
-  background: linear-gradient(
-    rgba(18, 16, 16, 0) 50%, 
-    rgba(189, 170, 255, 0.02) 50%
-  );
-  background-size: 100% 4px;
-  z-index: 2;
-  pointer-events: none;
-  opacity: 0.35;
-}
-
-.cyber-scanline::after {
-  content: "";
-  position: absolute;
-  top: 0;
-  left: 0;
-  width: 100%;
-  height: 100%;
-  background: rgba(18, 16, 16, 0);
-  opacity: 0;
-  z-index: 2;
-  pointer-events: none;
-  animation: scan-line 8s linear infinite;
-  background: linear-gradient(
-    to bottom,
-    rgba(255, 255, 255, 0) 0%,
-    rgba(189, 170, 255, 0.05) 10%,
-    rgba(255, 255, 255, 0) 20%
-  );
-}
-
 /* ═══════ Gradient Text ═══════ */
 
 .gradient-text {
@@ -464,6 +448,10 @@ html {
   border: 1px solid rgba(255, 255, 255, 0.12);
 }
 
+:root[data-theme="light"] .btn-primary {
+  color: #ffffff;
+}
+
 .btn-primary:hover {
   box-shadow: 0 12px 24px rgba(0, 0, 0, 0.18);
   transform: translateY(-1px);
@@ -476,12 +464,12 @@ html {
 .btn-secondary {
   background: var(--surface-hover);
   color: var(--foreground);
-  border: 1px solid rgba(189, 170, 255, 0.1);
+  border: 1px solid var(--accent-border);
 }
 
 .btn-secondary:hover {
   background: var(--border-color);
-  border-color: rgba(189, 170, 255, 0.25);
+  border-color: var(--border-bright);
 }
 
 .btn-ghost {
@@ -490,18 +478,18 @@ html {
 }
 
 .btn-ghost:hover {
-  background: rgba(45, 53, 61, 0.5);
-  color: #f5f3fa;
+  background: var(--surface-hover);
+  color: var(--foreground);
 }
 
 .btn-danger {
-  background: rgba(196, 110, 110, 0.12);
-  color: #e0aaaa;
-  border: 1px solid rgba(196, 110, 110, 0.25);
+  background: color-mix(in srgb, var(--color-status-fail) 12%, transparent);
+  color: var(--color-status-fail);
+  border: 1px solid color-mix(in srgb, var(--color-status-fail) 28%, transparent);
 }
 
 .btn-danger:hover {
-  background: rgba(239, 68, 68, 0.25);
+  background: color-mix(in srgb, var(--color-status-fail) 22%, transparent);
 }
 
 .btn-sm {
@@ -522,7 +510,7 @@ html {
   background: var(--background);
   border: 1px solid var(--border-color);
   border-radius: var(--radius-md);
-  color: #f5f3fa;
+  color: var(--foreground);
   font-size: 14px;
   font-family: inherit;
   transition: all 0.2s ease;
@@ -531,12 +519,12 @@ html {
 }
 
 .input-cyber:focus {
-  border-color: rgba(189, 170, 255, 0.38);
-  box-shadow: 0 0 0 2px var(--background), 0 0 0 4px rgba(189, 170, 255, 0.12);
+  border-color: var(--accent-border);
+  box-shadow: 0 0 0 2px var(--background), 0 0 0 4px var(--accent-soft);
 }
 
 .input-cyber::placeholder {
-  color: #aaa4b8;
+  color: var(--muted-fg);
 }
 
 textarea.input-cyber {
@@ -550,6 +538,7 @@ textarea.input-cyber {
 .badge {
   display: inline-flex;
   align-items: center;
+  gap: 0.35rem;
   padding: 2px 8px;
   font-size: 12px;
   font-weight: 500;
@@ -559,33 +548,33 @@ textarea.input-cyber {
 }
 
 .badge-cyan {
-  background: rgba(189, 170, 255, 0.12);
-  color: #d5c8fb;
-  border: 1px solid rgba(189, 170, 255, 0.16);
+  background: color-mix(in srgb, var(--color-cyber-cyan) 12%, transparent);
+  color: var(--color-cyber-cyan);
+  border: 1px solid color-mix(in srgb, var(--color-cyber-cyan) 22%, transparent);
 }
 
 .badge-green {
-  background: rgba(146, 218, 185, 0.12);
-  color: #b9d8c1;
-  border: 1px solid rgba(146, 218, 185, 0.16);
+  background: color-mix(in srgb, var(--color-status-pass) 12%, transparent);
+  color: var(--color-status-pass);
+  border: 1px solid color-mix(in srgb, var(--color-status-pass) 22%, transparent);
 }
 
 .badge-purple {
-  background: rgba(194, 159, 220, 0.12);
-  color: #c6cddd;
-  border: 1px solid rgba(194, 159, 220, 0.16);
+  background: color-mix(in srgb, var(--color-cyber-purple) 12%, transparent);
+  color: var(--color-cyber-purple);
+  border: 1px solid color-mix(in srgb, var(--color-cyber-purple) 22%, transparent);
 }
 
 .badge-amber {
-  background: rgba(199, 166, 107, 0.12);
-  color: #d9c19a;
-  border: 1px solid rgba(199, 166, 107, 0.16);
+  background: color-mix(in srgb, var(--color-status-warn) 12%, transparent);
+  color: var(--color-status-warn);
+  border: 1px solid color-mix(in srgb, var(--color-status-warn) 22%, transparent);
 }
 
 .badge-red {
-  background: rgba(196, 110, 110, 0.12);
-  color: #dfb0b0;
-  border: 1px solid rgba(196, 110, 110, 0.16);
+  background: color-mix(in srgb, var(--color-status-fail) 12%, transparent);
+  color: var(--color-status-fail);
+  border: 1px solid color-mix(in srgb, var(--color-status-fail) 22%, transparent);
 }
 
 /* ═══════ Tab System ═══════ */
@@ -603,7 +592,7 @@ textarea.input-cyber {
   padding: 8px 16px;
   font-size: 14px;
   font-weight: 500;
-  color: #b2adbf;
+  color: var(--muted-fg);
   border-radius: var(--radius-sm);
   cursor: pointer;
   transition: all 0.2s ease;
@@ -613,20 +602,21 @@ textarea.input-cyber {
 }
 
 .tab-item:hover {
-  color: #f5f3fa;
-  background: rgba(39, 47, 55, 0.82);
+  color: var(--foreground);
+  background: var(--surface-hover);
 }
 
 .tab-item.active {
-  color: #f5f3fa;
-  background: rgba(189, 170, 255, 0.12);
+  color: var(--foreground);
+  background: var(--accent-soft);
 }
 
 } /* end @layer components */
 
-/* Focus styles stay unlayered so the focus ring always wins over utilities. */
+/* Focus styles stay unlayered so the focus ring always wins over utilities.
+   Transparent outline preserves visibility in Windows Forced Colors mode. */
 :focus-visible {
-  outline: 2px solid rgba(189, 170, 255, 0.65);
+  outline: 2px solid var(--accent-border);
   outline-offset: 2px;
 }
 
@@ -637,8 +627,9 @@ select:focus-visible,
 textarea:focus-visible,
 [role="tab"]:focus-visible,
 [role="option"]:focus-visible {
-  outline: none;
-  box-shadow: 0 0 0 2px var(--background), 0 0 0 4px rgba(189, 170, 255, 0.55);
+  outline: 2px solid transparent;
+  outline-offset: 2px;
+  box-shadow: 0 0 0 2px var(--background), 0 0 0 4px var(--color-cyber-cyan);
 }
 
 /* Layout and grade helpers continue the components layer. */
@@ -692,11 +683,6 @@ textarea:focus-visible,
 @keyframes pulse-glow {
   0%, 100% { opacity: 1; }
   50% { opacity: 0.6; }
-}
-
-@keyframes scan-line {
-  0% { transform: translateY(-100%); }
-  100% { transform: translateY(100%); }
 }
 
 @layer components {

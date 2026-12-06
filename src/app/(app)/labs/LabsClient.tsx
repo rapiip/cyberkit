@@ -3,7 +3,23 @@
 import { useEffect } from 'react';
 import Link from 'next/link';
 import { motion } from 'framer-motion';
-import { FlaskConical, AlertTriangle, Code, ArrowRight, CheckCircle2, RotateCcw } from 'lucide-react';
+import {
+  FlaskConical,
+  AlertTriangle,
+  Code,
+  ArrowRight,
+  CheckCircle2,
+  RotateCcw,
+  Database,
+  MessageSquareWarning,
+  Globe,
+  KeyRound,
+  Lock,
+  ShieldAlert,
+  Server,
+  Fingerprint,
+  type LucideIcon,
+} from 'lucide-react';
 import { securityLabs as labs, type LabDefinition } from '@/lib/labs';
 import { useLabProgressStore } from '@/lib/store/labs';
 
@@ -11,6 +27,18 @@ const difficultyBadge: Record<LabDefinition['difficulty'], string> = {
   Beginner: 'badge-green',
   Intermediate: 'badge-amber',
   Advanced: 'badge-red',
+};
+
+const labIcons: Record<string, LucideIcon> = {
+  'sql-injection': Database,
+  xss: Code,
+  'stored-xss': MessageSquareWarning,
+  'dom-xss': Globe,
+  'auth-bypass': KeyRound,
+  idor: Lock,
+  csrf: ShieldAlert,
+  ssrf: Server,
+  jwt: Fingerprint,
 };
 
 export default function LabsPage() {
@@ -41,7 +69,14 @@ export default function LabsPage() {
           <span className="ml-2 text-xs">· progress stays in this browser</span>
         </div>
         <div className="flex items-center gap-2">
-          <div className="h-1.5 w-28 overflow-hidden rounded-full bg-[color:var(--panel-subtle)]" role="presentation">
+          <div
+            className="h-1.5 w-28 overflow-hidden rounded-full bg-[color:var(--panel-subtle)]"
+            role="progressbar"
+            aria-valuenow={completedCount}
+            aria-valuemin={0}
+            aria-valuemax={labs.length}
+            aria-label="Completed security labs"
+          >
             <div
               className="h-full rounded-full bg-status-pass transition-[width] duration-300"
               style={{ width: `${labs.length ? (completedCount / labs.length) * 100 : 0}%` }}
@@ -59,7 +94,7 @@ export default function LabsPage() {
         </div>
       </div>
 
-      <div className="glass-card flex items-start gap-3 border-status-warn/20 p-4" role="alert">
+      <div className="glass-card flex items-start gap-3 border-status-warn/20 p-4" role="note">
         <AlertTriangle size={18} className="text-cyber-amber shrink-0 mt-0.5" />
         <div className="text-sm text-muted-foreground">
           <strong className="text-cyber-amber">Sandbox-only education.</strong> These labs run against local simulated targets only. Do not point these concepts at external systems; focus on the mitigation panels before applying changes in real applications.
@@ -69,17 +104,18 @@ export default function LabsPage() {
       <div className="grid grid-cols-1 gap-6 md:grid-cols-2">
         {labs.map((lab, i) => {
           const isComplete = completed.includes(lab.id);
+          const LabIcon = labIcons[lab.id] ?? Code;
           return (
             <motion.div
               key={lab.id}
               initial={{ opacity: 0, y: 20 }}
               animate={{ opacity: 1, y: 0 }}
-              transition={{ delay: i * 0.1 }}
+              transition={{ delay: i * 0.06 }}
             >
               <Link href={`/labs/${lab.id}`} className="glass-card interactive-card group flex h-full flex-col p-6 transition-all hover:border-[color:var(--accent-border)]">
                 <div className="flex items-center gap-3 mb-3">
                   <div className={`flex h-10 w-10 items-center justify-center rounded-xl border ${lab.accentClass}`}>
-                    <Code size={20} />
+                    <LabIcon size={20} />
                   </div>
                   <div>
                     <h2 className="font-semibold transition-colors group-hover:text-foreground">{lab.name}</h2>

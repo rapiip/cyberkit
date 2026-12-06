@@ -2,8 +2,8 @@
 
 ## 1. Local vs Server/Provider Processing
 CyberKit employs a hybrid processing model to prioritize privacy and security:
-- **Local Processing (Client-Side)**: Password generation, strength analysis (zxcvbn), encoding/decoding, UUID generation, hashing, and JWT parsing/verification (RSA/HMAC). These never leave the browser.
-- **Server Processing (Next.js API Routes)**: Domain/IP intelligence, CVE/KEV lookups, file triage IOC extraction, and DNS queries. The server acts as a proxy (`scanner.ts`) to external threat intelligence providers to hide the user's IP from the providers and to aggregate results.
+- **Local Processing (Client-Side)**: Password generation, strength analysis (zxcvbn), encoding/decoding, UUID/token generation, hashing/HMAC, file triage (EXIF, magic bytes, entropy, strings), secret scanning, IOC extraction, and JWT parsing/verification (HMAC/RSA/ECDSA/RSA-PSS). These never leave the browser.
+- **Server Processing (Next.js API Routes)**: Website security audits, Domain/IP intelligence (DNS, DoH propagation, RDAP, FCrDNS, ipwho.is, Shodan InternetDB, RIPEstat BGP/RPKI), CVE/KEV/EPSS/OSV lookups, opt-in IOC enrichment, encrypted Cloud Sync / Share envelopes, and Watchlist re-audits. The server acts as a hardened proxy (`scanner.ts`) to hide the user's IP from upstream providers and aggregate results.
 - **Provider Policy**: Server requests to external providers drop user-identifying information (IP, hostname) from logging. 
 
 ## 2. Limitations and Confidence
@@ -12,7 +12,8 @@ CyberKit employs a hybrid processing model to prioritize privacy and security:
 - **Threat Intel Limits**: Unauthenticated external lookups may hit rate limits. The application handles these gracefully with partial degradation.
 
 ## 3. Threat Model
-- **Server-Side Request Forgery (SSRF)**: Mitigated by `resolveAndBlockPrivateIp` which actively blocks `127.0.0.0/8`, `10.0.0.0/8`, `169.254.0.0/16`, IPv4-mapped IPv6, and decimal/hex encoded IPs.
+- **Server-Side Request Forgery (SSRF)**: Mitigated by `resolveAndBlockPrivateIp` which actively blocks `127.0.0.0/8`, `10.0.0.0/8`, `169.254.0.0/16`, `100.64.0.0/10`, `198.18.0.0/15`, IPv4-mapped IPv6, NAT64 (`64:ff9b::/96`), 6to4 (`2002::/16`), and decimal/octal/hex encoded IPs, while pinning outbound connections to the verified IP.
+- **Cross-Site Request Forgery (CSRF)**: Mutating JSON API routes reject cross-site browser requests via `Sec-Fetch-Site` / `Origin` enforcement in `parseJsonBody`.
 - **Cross-Site Scripting (XSS)**: Mitigated by React's default escaping and strict Content Security Policy (CSP).
 - **Data Leakage**: The custom JSON logger (`logger.ts`) explicitly deletes sensitive inputs (passwords, tokens, target URLs, IPs) before logging.
 - **Rate Limiting**: Durable IP and Target-based rate limiting via Redis (Upstash) with an in-memory fallback.
@@ -27,9 +28,9 @@ CyberKit employs a hybrid processing model to prioritize privacy and security:
 5. **Output**: Result model normalizes data into a standard schema (Findings, Evidence, Source) and presents it to the user.
 
 ## 5. Retention and Provider Policy
-- **Cloud Sync**: Workspaces synced to Redis use an AES-GCM encrypted envelope. The server NEVER sees the plaintext.
-- **Expiry**: Redis keys for synced states are strictly TTL-enforced (e.g., 7 days).
-- **History Export**: Password, secret, and JWT tools are explicitly excluded from local history exports to prevent credential leakage.
+- **Cloud Sync & Encrypted Share**: Workspaces synced to Redis and shared audit reports use client-side AES-256-GCM envelopes. The server NEVER sees plaintext or decryption keys. Share revocation requires a one-time `deleteToken` whose SHA-256 hash is stored server-side.
+- **Expiry**: Cloud Sync envelopes expire after 30 days by default (`CLOUD_SYNC_RETENTION_DAYS`, 1–90 days); encrypted share links expire after 7 days.
+- **History Export**: Password, secret, JWT, file triage/hash, IOC, HMAC, and random-string tools are explicitly excluded from local history, reports, exports, and Cloud Sync.
 
 ## 6. Self-Hosting
 CyberKit can be self-hosted securely:
@@ -40,20 +41,23 @@ CyberKit can be self-hosted securely:
 
 ## 7. Version Matrix
 - **Node.js**: `>=20.9.0` (LTS recommended)
-- **Next.js**: `^16.2.9`
-- **React**: `^19.2.7`
+- **Next.js**: `^16.4.6`
+- **React**: `^19.2.8`
 
 ## 8. Workspace Matrix
 | Tool Area | Category | Processing | Status |
 | :--- | :--- | :--- | :--- |
 | Website Audit | Core | Server | Stable |
-| Domain / IP | Core | Server | Stable |
-| File Triage | Core | Server | Stable |
-| Secret Scanner | Core | Server | Stable |
-| CVE / KEV | Core | Server | Stable |
-| Network (Subnets) | Utility | Local | Stable |
-| Hash & Crypto | Utility | Local | Stable |
-| Transform Pipeline | Utility | Local | Stable |
+| Domain / IP Intelligence | Core | Server | Stable |
+| File Triage & IOC Analysis | Core | Local (opt-in enrichment) | Stable |
+| Secret Scanner | Core | Local | Stable |
+| CVE / KEV / EPSS Intelligence | Core | Server | Stable |
+| JWT Inspector | Core | Local | Stable |
+| Password Security | Core | Local (k-anon HIBP) | Stable |
+| Network Workbench | Utility | Local | Stable |
+| Hash & Crypto Workbench | Utility | Local | Stable |
+| Data Transformation | Utility | Local | Stable |
+| CTF Decoder Workbench | Utility | Local | Stable |
 
 ## 9. Coverage Matrix
 | Module | Type | Coverage Focus |

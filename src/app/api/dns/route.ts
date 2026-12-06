@@ -2,20 +2,22 @@ import { NextResponse } from 'next/server';
 import dns from 'dns';
 import net from 'net';
 import {
-  assertPublicHostname,
   cachedJson,
   consumeRateLimit,
   errorResponse,
+  isPrivateIp,
   jsonError,
+  normalizeHostname,
   parseJsonBody,
   rateLimitResponse,
+  resolveAndBlockPrivateIp,
   TIMEOUTS,
 } from '@/lib/server/scanner';
 
 const dnsPromises = dns.promises;
-const DKIM_SELECTORS = ['default', 'selector1', 'selector2', 'google', 'k1', 'dkim'] as const;
+const DKIM_SELECTORS = ['default', 'selector1', 'selector2', 'google', 'k1', 'dkim', 'mail', 's1', 's2'] as const;
 
-type SupportedRecord = 'A' | 'AAAA' | 'MX' | 'TXT' | 'NS' | 'CAA' | 'SOA' | 'PTR';
+type SupportedRecord = 'A' | 'AAAA' | 'CNAME' | 'MX' | 'TXT' | 'NS' | 'CAA' | 'SOA' | 'PTR';
 
 interface RecordResult {
   type: SupportedRecord;
@@ -30,14 +32,7 @@ interface RecordResult {
   nullMx?: boolean;
 }
 
-/**
- * Authoritative "no such record" answers. ENODATA means the name exists but the
- * queried type does not; ENOTFOUND/NXDOMAIN means no name at all. Both are valid
- * empty answers, not lookup failures, so they must not raise `partial`.
- */
 const DNS_EMPTY_CODES = new Set(['ENODATA', 'ENOTFOUND', 'ENONAME', 'NXDOMAIN', 'NOTFOUND']);
-
-/** Transient resolver faults worth one retry before reporting a failure. */
 const DNS_TRANSIENT_CODES = new Set(['ETIMEOUT', 'ESERVFAIL', 'EREFUSED', 'EAI_AGAIN', 'ECONNREFUSED', 'ECONNRESET']);
 
 function dnsErrorCode(error: unknown): string {
@@ -52,13 +47,7 @@ function delay(ms: number) {
   });
 }
 
-/**
- * Public recursive resolvers used only as a fallback when the deployment's own
- * resolver fails transiently. A broken or rate-limited system resolver should
- * not make every TXT lookup look like a missing SPF record.
- */
 const PUBLIC_DNS_SERVERS = ['1.1.1.1', '8.8.8.8', '9.9.9.9'];
-
 let fallbackResolver: dns.promises.Resolver | undefined;
 
 function getFallbackResolver() {
@@ -73,13 +62,35 @@ type QueryOutcome =
   | { kind: 'ok'; values: unknown[]; provider: string }
   | { kind: 'empty'; provider: string };
 
-async function queryRawRecord(hostname: string, type: SupportedRecord, useFallback = false): Promise<unknown> {
+async function withDnsTimeout<T>(operation: Promise<T>) {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => {
+      reject(Object.assign(new Error('DNS query timed out'), { code: 'ETIMEOUT' }));
+    }, TIMEOUTS.dnsRdapMs);
+    timer.unref?.();
+  });
+  try {
+    return await Promise.race([operation, timeout]);
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+  }
+}
+
+async function queryRawRecord(
+  hostname: string,
+  type: SupportedRecord,
+  validatedAddresses: string[],
+  useFallback = false
+): Promise<unknown> {
   const resolver = useFallback ? getFallbackResolver() : dnsPromises;
   switch (type) {
     case 'A':
       return await withDnsTimeout(resolver.resolve4(hostname, { ttl: true }));
     case 'AAAA':
       return await withDnsTimeout(resolver.resolve6(hostname, { ttl: true }));
+    case 'CNAME':
+      return await withDnsTimeout(resolver.resolveCname(hostname));
     case 'MX':
       return await withDnsTimeout(resolver.resolveMx(hostname));
     case 'TXT':
@@ -91,35 +102,23 @@ async function queryRawRecord(hostname: string, type: SupportedRecord, useFallba
     case 'SOA':
       return [await withDnsTimeout(resolver.resolveSoa(hostname))];
     case 'PTR': {
-      if (useFallback) {
-        const fallback = getFallbackResolver();
-        if (net.isIP(hostname)) return await withDnsTimeout(fallback.reverse(hostname));
-        let address: string;
-        try {
-          address = (await withDnsTimeout(fallback.resolve4(hostname)))[0];
-        } catch (error) {
-          if (!DNS_EMPTY_CODES.has(dnsErrorCode(error))) throw error;
-          address = (await withDnsTimeout(fallback.resolve6(hostname)))[0];
-        }
-        if (!address) return [];
-        return await withDnsTimeout(fallback.reverse(address));
-      }
-      const lookup = await withDnsTimeout(dnsPromises.lookup(hostname));
-      return await withDnsTimeout(dnsPromises.reverse(lookup.address));
+      // Reuse already-validated public IP (preventing DNS rebinding TOCTOU before reverse lookup).
+      const targetIp = net.isIP(hostname) ? hostname : validatedAddresses[0];
+      if (!targetIp || isPrivateIp(targetIp)) return [];
+      return await withDnsTimeout(resolver.reverse(targetIp));
     }
   }
-  throw new Error('Unsupported record type');
 }
 
-/**
- * Resolves one record type, retrying a transient fault once and reporting an
- * authoritative empty answer as success with no values.
- */
-async function queryRecord(hostname: string, type: SupportedRecord): Promise<QueryOutcome> {
+async function queryRecord(
+  hostname: string,
+  type: SupportedRecord,
+  validatedAddresses: string[]
+): Promise<QueryOutcome> {
   let lastError = 'Lookup failed';
   for (let attempt = 0; attempt < 2; attempt += 1) {
     try {
-      const raw = await queryRawRecord(hostname, type, attempt > 0);
+      const raw = await queryRawRecord(hostname, type, validatedAddresses, attempt > 0);
       return {
         kind: 'ok',
         values: Array.isArray(raw) ? raw : [raw],
@@ -133,7 +132,7 @@ async function queryRecord(hostname: string, type: SupportedRecord): Promise<Que
           provider: attempt > 0 ? 'Public DNS fallback (Cloudflare, Google, Quad9)' : 'Node.js resolver',
         };
       }
-      lastError = error instanceof Error ? error.message : 'Lookup failed';
+      lastError = 'DNS lookup failed';
       if (attempt === 0 && DNS_TRANSIENT_CODES.has(code)) {
         await delay(150);
         continue;
@@ -153,28 +152,18 @@ function extractTtl(values: unknown): number | null {
   return typeof ttl === 'number' && Number.isFinite(ttl) ? ttl : null;
 }
 
-async function withDnsTimeout<T>(operation: Promise<T>) {
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  const timeout = new Promise<never>((_, reject) => {
-    timer = setTimeout(() => {
-      reject(Object.assign(new Error('DNS query timed out'), { code: 'ETIMEOUT' }));
-    }, TIMEOUTS.dnsRdapMs);
-  });
-  try {
-    return await Promise.race([operation, timeout]);
-  } finally {
-    if (timer !== undefined) clearTimeout(timer);
-  }
-}
-
-async function resolveRecord(hostname: string, type: SupportedRecord): Promise<RecordResult> {
+async function resolveRecord(
+  hostname: string,
+  type: SupportedRecord,
+  validatedAddresses: string[]
+): Promise<RecordResult> {
   const timestamp = new Date().toISOString();
   let outcome: QueryOutcome;
   try {
-    // cachedJson stores only fulfilled results. Throw on resolver failures so a
-    // transient outage does not poison the one-minute cache for this record.
-    outcome = await cachedJson(`dns:v2:${hostname}:${type}`, 60_000, () => queryRecord(hostname, type));
-  } catch (error) {
+    outcome = await cachedJson(`dns:v3:${hostname}:${type}`, 60_000, () =>
+      queryRecord(hostname, type, validatedAddresses)
+    );
+  } catch {
     return {
       type,
       provider: 'Node.js resolver',
@@ -183,7 +172,7 @@ async function resolveRecord(hostname: string, type: SupportedRecord): Promise<R
       ttl: null,
       unavailable: true,
       values: [],
-      error: error instanceof Error ? error.message : 'Lookup failed',
+      error: `DNS ${type} lookup failed`,
     };
   }
 
@@ -204,59 +193,144 @@ async function resolveRecord(hostname: string, type: SupportedRecord): Promise<R
     confidence: values.length ? 'high' : 'low',
     ttl,
     unavailable: false,
-    values: values.map((value) => Array.isArray(value) ? value.join(' ') : value),
+    // RFC 7208: multi-string TXT chunks must be concatenated directly without inserting spaces.
+    values: values.map((value) => (Array.isArray(value) ? value.join('') : value)),
     ...(nullMx ? { nullMx: true } : {}),
   };
 }
 
-async function resolveEmailControls(hostname: string) {
-  const [txt, dmarc, dkim] = await Promise.all([
-    resolveRecord(hostname, 'TXT'),
-    resolveRecord(`_dmarc.${hostname}`, 'TXT').catch(() => ({
-      type: 'TXT',
+function countSpfLookups(spf: string): number {
+  const mechanisms = spf.match(/\b(?:include:|a\b|mx\b|ptr\b|exists:|redirect=)/gi);
+  return mechanisms ? mechanisms.length : 0;
+}
+
+function parseDmarcPolicy(dmarc: string | null): string | null {
+  if (!dmarc) return null;
+  const match = /\bp\s*=\s*(none|quarantine|reject)\b/i.exec(dmarc);
+  return match ? match[1].toLowerCase() : null;
+}
+
+async function resolveEmailControls(hostname: string, txtResult: RecordResult) {
+  const [dmarc, dkim, mtaSts, bimi] = await Promise.all([
+    resolveRecord(`_dmarc.${hostname}`, 'TXT', []).catch(() => ({
+      type: 'TXT' as const,
       provider: 'Node.js resolver',
       timestamp: new Date().toISOString(),
       confidence: 'low' as const,
       ttl: null,
       unavailable: true,
-      values: [],
+      values: [] as unknown[],
     })),
     Promise.all(
       DKIM_SELECTORS.map(async (selector) => ({
         selector,
-        result: await resolveRecord(`${selector}._domainkey.${hostname}`, 'TXT'),
+        result: await resolveRecord(`${selector}._domainkey.${hostname}`, 'TXT', []),
       }))
     ),
+    resolveRecord(`_mta-sts.${hostname}`, 'TXT', []).catch(() => null),
+    resolveRecord(`default._bimi.${hostname}`, 'TXT', []).catch(() => null),
   ]);
 
-  const txtValues = txt.values.map((value) => String(value));
-  const spf = txtValues.find((value) => value.toLowerCase().startsWith('v=spf1')) || null;
-  const dmarcValue = dmarc.values.map((value) => String(value)).find((value) => value.toLowerCase().startsWith('v=dmarc1')) || null;
+  const txtValues = txtResult.values.map((value) => String(value));
+  const spfRecords = txtValues.filter((value) => /^v=spf1\b/i.test(value));
+  const spf = spfRecords[0] || null;
+  const dmarcValue =
+    dmarc.values.map((value) => String(value)).find((value) => /^v=dmarc1\b/i.test(value)) || null;
   const activeDkimSelectors = dkim
     .filter((entry) => entry.result.values.some((value) => String(value).includes('v=DKIM1')))
     .map((entry) => entry.selector);
+  const mtaStsValue =
+    mtaSts?.values.map((value) => String(value)).find((value) => /^v=STSv1\b/i.test(value)) || null;
+  const bimiValue =
+    bimi?.values.map((value) => String(value)).find((value) => /^v=BIMI1\b/i.test(value)) || null;
 
   return {
-    spf: { value: spf, present: Boolean(spf), verified: !txt.unavailable },
-    dmarc: { value: dmarcValue, present: Boolean(dmarcValue), verified: !dmarc.unavailable },
+    spf: {
+      value: spf,
+      records: spfRecords,
+      present: Boolean(spf),
+      verified: !txtResult.unavailable,
+      lookupCount: spf ? countSpfLookups(spf) : 0,
+      allQualifier: spf ? (/([~+? -])all\b/i.exec(spf)?.[0]?.trim() ?? null) : null,
+    },
+    dmarc: {
+      value: dmarcValue,
+      present: Boolean(dmarcValue),
+      verified: !dmarc.unavailable,
+      policy: parseDmarcPolicy(dmarcValue),
+    },
     dkim: {
       selectorsChecked: Array.from(DKIM_SELECTORS),
       selectorsFound: activeDkimSelectors,
       present: activeDkimSelectors.length > 0,
       verified: dkim.every((entry) => !entry.result.unavailable),
     },
+    mtaSts: {
+      value: mtaStsValue,
+      present: Boolean(mtaStsValue),
+    },
+    bimi: {
+      value: bimiValue,
+      present: Boolean(bimiValue),
+    },
+  };
+}
+
+async function evaluateFcrdns(validatedAddresses: string[], ptrValues: unknown[]) {
+  const ptrHosts = ptrValues.map((value) => String(value).replace(/\.$/, '').toLowerCase()).filter(Boolean);
+  if (validatedAddresses.length === 0 || ptrHosts.length === 0) {
+    return {
+      checkedIps: validatedAddresses,
+      ptrHosts,
+      confirmed: false,
+      matches: [] as Array<{ ptr: string; forwardIps: string[]; matched: boolean }>,
+    };
+  }
+  const ipSet = new Set(validatedAddresses.map((ip) => ip.toLowerCase()));
+  const matches = await Promise.all(
+    ptrHosts.slice(0, 5).map(async (ptr) => {
+      const [aRes, aaaaRes] = await Promise.all([
+        resolveRecord(ptr, 'A', []),
+        resolveRecord(ptr, 'AAAA', []),
+      ]);
+      const forwardIps = [
+        ...aRes.values.map((entry) =>
+          typeof entry === 'object' && entry !== null && 'address' in entry
+            ? String((entry as { address: unknown }).address)
+            : String(entry)
+        ),
+        ...aaaaRes.values.map((entry) =>
+          typeof entry === 'object' && entry !== null && 'address' in entry
+            ? String((entry as { address: unknown }).address)
+            : String(entry)
+        ),
+      ].map((ip) => ip.toLowerCase());
+      return {
+        ptr,
+        forwardIps,
+        matched: forwardIps.some((ip) => ipSet.has(ip)),
+      };
+    })
+  );
+  return {
+    checkedIps: validatedAddresses,
+    ptrHosts,
+    confirmed: matches.some((entry) => entry.matched),
+    matches,
   };
 }
 
 export async function POST(request: Request) {
   try {
-    const body = await parseJsonBody<{ hostname?: unknown }>(request);
+    const body = await parseJsonBody<{ hostname?: unknown; includeFcrdns?: unknown; includeCname?: unknown }>(
+      request
+    );
     if (typeof body.hostname !== 'string' || !body.hostname.trim()) {
       return errorResponse('Invalid hostname provided', 400, 'INVALID_HOSTNAME');
     }
 
-    const hostname = await assertPublicHostname(body.hostname);
-    const rate = await consumeRateLimit(request, hostname, {
+    const normalizedHost = normalizeHostname(body.hostname);
+    const rate = await consumeRateLimit(request, normalizedHost, {
       endpoint: 'dns',
       ipLimit: 45,
       targetLimit: 15,
@@ -264,19 +338,38 @@ export async function POST(request: Request) {
     });
     if (rate.limited) return rateLimitResponse(rate.retryAfter);
 
-    const recordTypes: SupportedRecord[] = ['A', 'AAAA', 'MX', 'NS', 'TXT', 'CAA', 'SOA', 'PTR'];
-    const results = await Promise.all(recordTypes.map((type) => resolveRecord(hostname, type)));
-    const controls = await resolveEmailControls(hostname);
+    const validatedAddresses = await resolveAndBlockPrivateIp(normalizedHost);
+    const baseTypes: SupportedRecord[] = ['A', 'AAAA', 'MX', 'NS', 'TXT', 'CAA', 'SOA', 'PTR'];
+    const recordTypes: SupportedRecord[] =
+      body.includeCname === true ? [...baseTypes, 'CNAME'] : baseTypes;
+
+    const results = await Promise.all(
+      recordTypes.map((type) => resolveRecord(normalizedHost, type, validatedAddresses))
+    );
+    const recordMap = Object.fromEntries(results.map((result) => [result.type, result])) as Record<
+      string,
+      RecordResult
+    >;
+
+    const [controls, fcrdns] = await Promise.all([
+      resolveEmailControls(normalizedHost, recordMap.TXT),
+      body.includeFcrdns === true
+        ? evaluateFcrdns(validatedAddresses, recordMap.PTR?.values ?? [])
+        : Promise.resolve(undefined),
+    ]);
+
     const partial = results.some((result) => result.unavailable);
 
     return NextResponse.json({
       success: true,
       provider: 'Node.js resolver',
-      hostname,
+      hostname: normalizedHost,
+      resolvedAddresses: validatedAddresses,
       timestamp: new Date().toISOString(),
       partial,
-      records: Object.fromEntries(results.map((result) => [result.type, result])),
+      records: recordMap,
       helpers: controls,
+      ...(fcrdns ? { fcrdns } : {}),
     });
   } catch (error) {
     return jsonError(error);

@@ -2,14 +2,25 @@
 
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { motion } from 'framer-motion';
-import { History, Trash2, ExternalLink, Clock } from 'lucide-react';
+import { AlertTriangle, Check, Clock, ExternalLink, History, Trash2, XCircle } from 'lucide-react';
 import { useHistoryStore } from '@/lib/store';
 import Link from 'next/link';
 import { allToolMetadata } from '@/lib/tools/metadata';
 import { getWorkspaceToolHref } from '@/lib/tools/workspace-navigation';
 import StatePanel from '@/components/ui/StatePanel';
+import StatusBadge from '@/components/ui/StatusBadge';
 import { formatDateTime } from '@/lib/utils/datetime';
 import type { ScanHistoryEntry } from '@/lib/tools/types';
+
+function entryStatusBadge(status: ScanHistoryEntry['status']) {
+  if (status === 'success') {
+    return <StatusBadge status="pass" label="Success" icon={<Check size={11} aria-hidden="true" />} />;
+  }
+  if (status === 'error') {
+    return <StatusBadge status="fail" label="Error" icon={<XCircle size={11} aria-hidden="true" />} />;
+  }
+  return <StatusBadge status="warn" label="Warning" icon={<AlertTriangle size={11} aria-hidden="true" />} />;
+}
 
 export default function HistoryPage() {
   const { entries, removeEntry, clearHistory, loadFromStorage } = useHistoryStore();
@@ -18,9 +29,10 @@ export default function HistoryPage() {
   const [statusFilter, setStatusFilter] = useState<'all' | ScanHistoryEntry['status']>('all');
   const confirmTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  useEffect(() => { loadFromStorage(); }, [loadFromStorage]);
+  useEffect(() => {
+    loadFromStorage();
+  }, [loadFromStorage]);
 
-  // A pending "confirm" must not outlive the user's attention.
   useEffect(
     () => () => {
       if (confirmTimer.current) clearTimeout(confirmTimer.current);
@@ -63,9 +75,9 @@ export default function HistoryPage() {
 
   return (
     <div className="page-shell-tight space-y-6">
-      <div className="flex items-center justify-between">
+      <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h1 className="text-2xl font-bold flex items-center gap-2"><History size={24} className="text-cyber-cyan" /> Scan History</h1>
+          <h1 className="text-2xl font-bold flex items-center gap-2"><History size={24} className="text-cyber-cyan" aria-hidden="true" /> Scan History</h1>
           <p className="mt-1 text-sm text-muted-foreground">
             Review local execution traces, reopen tool panels, and clear stale results when needed.
           </p>
@@ -73,12 +85,12 @@ export default function HistoryPage() {
         {entries.length > 0 && (
           <div aria-live="polite" className="flex items-center gap-2">
             {confirmClear && (
-              <button onClick={cancelConfirm} className="btn-cyber btn-ghost btn-sm text-muted-foreground">
+              <button type="button" onClick={cancelConfirm} className="btn-cyber btn-ghost btn-sm text-muted-foreground">
                 Cancel
               </button>
             )}
-            <button onClick={handleClear} className="btn-cyber btn-danger btn-sm">
-              <Trash2 size={12} /> {confirmClear ? 'Confirm clear all?' : 'Clear All'}
+            <button type="button" onClick={handleClear} className="btn-cyber btn-danger btn-sm">
+              <Trash2 size={12} aria-hidden="true" /> {confirmClear ? 'Confirm clear all?' : 'Clear All'}
             </button>
           </div>
         )}
@@ -130,7 +142,7 @@ export default function HistoryPage() {
               title="No matching runs"
               description="Change or clear your search and status filters."
               action={(
-                <button onClick={() => { setQuery(''); setStatusFilter('all'); }} className="text-sm text-cyber-cyan hover:text-foreground">
+                <button type="button" onClick={() => { setQuery(''); setStatusFilter('all'); }} className="text-sm text-cyber-cyan hover:text-foreground">
                   Clear filters
                 </button>
               )}
@@ -138,7 +150,7 @@ export default function HistoryPage() {
           ) : (
             <div className="space-y-2">
               {filteredEntries.map((entry, i) => {
-                const tool = allToolMetadata.find(t => t.id === entry.toolId);
+                const tool = allToolMetadata.find((t) => t.id === entry.toolId);
                 return (
                   <motion.div
                     key={entry.id}
@@ -147,26 +159,24 @@ export default function HistoryPage() {
                     transition={{ delay: Math.min(i * 0.03, 0.3) }}
                     className="glass-card p-4"
                   >
-                    <div className="flex gap-4">
-                      <div className={`mt-1 h-2.5 w-2.5 rounded-full shrink-0 ${entry.status === 'success' ? 'bg-status-pass' : entry.status === 'error' ? 'bg-status-fail' : 'bg-status-warn'}`} />
-                      <div className="min-w-0 flex-1">
-                        <div className="flex flex-wrap items-center gap-2">
-                          <span className="font-medium text-sm">{entry.toolName}</span>
-                          <span className="badge badge-cyan text-xs">{tool?.category || 'unknown'}</span>
-                        </div>
-                        <p className="mt-2 truncate text-sm text-muted-foreground">{entry.input}</p>
-                        <p className="mt-1 rounded-xl border border-border/70 bg-[color:var(--panel-subtle)] px-3 py-2 text-sm text-muted-foreground">{entry.resultSummary}</p>
-                        <div className="mt-3 flex flex-wrap items-center gap-2">
-                          <span className="text-xs text-muted-foreground">{formatDateTime(entry.createdAt, 'Unknown time')}</span>
-                          {tool && (
-                            <Link href={getWorkspaceToolHref(tool)} className="btn-cyber btn-secondary btn-sm" title={`Open ${tool.name}`} aria-label={`Open ${tool.name}`}>
-                              <ExternalLink size={12} /> Open panel
-                            </Link>
-                          )}
-                          <button onClick={() => removeEntry(entry.id)} className="btn-cyber btn-ghost btn-sm text-muted-foreground hover:text-cyber-red" title="Delete history entry" aria-label={`Delete history entry for ${entry.toolName}`}>
-                            <Trash2 size={12} /> Remove
-                          </button>
-                        </div>
+                    <div className="min-w-0 flex-1">
+                      <div className="flex flex-wrap items-center gap-2">
+                        {entryStatusBadge(entry.status)}
+                        <span className="font-medium text-sm">{entry.toolName}</span>
+                        <span className="badge badge-cyan text-xs">{tool?.category || 'unknown'}</span>
+                      </div>
+                      <p className="mt-2 truncate text-sm text-muted-foreground">{entry.input}</p>
+                      <p className="mt-1 rounded-xl border border-border/70 bg-[color:var(--panel-subtle)] px-3 py-2 text-sm text-muted-foreground">{entry.resultSummary}</p>
+                      <div className="mt-3 flex flex-wrap items-center gap-2">
+                        <span className="text-xs text-muted-foreground">{formatDateTime(entry.createdAt, 'Unknown time')}</span>
+                        {tool && (
+                          <Link href={getWorkspaceToolHref(tool)} className="btn-cyber btn-secondary btn-sm" title={`Open ${tool.name}`} aria-label={`Open ${tool.name}`}>
+                            <ExternalLink size={12} aria-hidden="true" /> Open panel
+                          </Link>
+                        )}
+                        <button type="button" onClick={() => removeEntry(entry.id)} className="btn-cyber btn-ghost btn-sm text-muted-foreground hover:text-cyber-red" title="Delete history entry" aria-label={`Delete history entry for ${entry.toolName}`}>
+                          <Trash2 size={12} aria-hidden="true" /> Remove
+                        </button>
                       </div>
                     </div>
                   </motion.div>

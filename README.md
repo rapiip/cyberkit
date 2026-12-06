@@ -11,7 +11,7 @@ Audit a website, investigate a domain, triage a suspicious file, or decode a CTF
 [![Next.js](https://img.shields.io/badge/Next.js-16-black?logo=next.js)](https://nextjs.org)
 [![TypeScript](https://img.shields.io/badge/TypeScript-5-3178C6?logo=typescript&logoColor=white)](https://www.typescriptlang.org)
 
-`11 workspaces` · `46 tools` · `4 interactive labs` · `0 telemetry`
+`11 workspaces` · `46 tools` · `9 interactive labs` · `0 telemetry`
 
 </div>
 
@@ -47,9 +47,11 @@ Three principles drive the design:
 
 **Local-first file triage.** EXIF, MIME, magic bytes, string extraction, and IOC parsing run against the file in your browser. Enrichment is a separate, explicit step.
 
-**Interactive security labs.** Hands-on SQL Injection, XSS, Auth Bypass, and CSRF exercises, kept deliberately separate from the operational analysis workflows.
+**Interactive security labs.** Nine hands-on exercises — SQL Injection, Reflected XSS, Stored XSS, DOM XSS, Auth Bypass, IDOR, CSRF, SSRF, and JWT Manipulation — kept deliberately separate from the operational analysis workflows.
 
-**Saved reports and history.** Persisted in local storage with Markdown, JSON, and PDF export.
+**Watchlist, triage, encrypted sharing, and exports.** Track targets over time with snapshot diffing and score-drop alerts, triage findings locally, share end-to-end encrypted AES-256-GCM links (with revocation tokens), and export reports to Markdown, JSON, standalone HTML, CSV, SARIF 2.1.0, and PDF.
+
+**Zero-key threat intelligence out of the box.** Built-in enrichment via Shodan InternetDB, RIPEstat BGP/RPKI, FIRST EPSS, OSV.dev, IANA RDAP, and Cloudflare/Google/Quad9 DoH works with zero API keys — with optional support for NVD, VirusTotal, AbuseIPDB, URLhaus, AlienVault OTX, and GreyNoise Community.
 
 ---
 
@@ -155,7 +157,7 @@ src/
 public/               Static assets
 ```
 
-Fifteen API routes back the server-side work: `audit`, `cors`, `cve`, `dns`, `doh`, `enrich`, `headers`, `health`, `ip`, `pwned-password`, `rdap`, `robots`, `security-txt`, `ssl`, and `sync`.
+Eighteen API routes back the server-side work: `audit`, `cors`, `cve`, `dns`, `doh`, `enrich`, `headers`, `health`, `ip`, `pwned-password`, `rdap`, `robots`, `security-txt`, `share`, `ssl`, `sync`, `watchlist`, and `watchlist/run`.
 
 Deeper reading:
 
@@ -172,13 +174,13 @@ Deeper reading:
 
 > **Scope.** CyberKit is built for learning, defensive analysis, CTFs, and auditing systems you own or have explicit written permission to test. Do not point the scanners at third-party targets without authorization.
 
-**What the sensitive tools never persist.** The password generator, strength checker, Pwned Password checker, and JWT Inspector write nothing to history, reports, analytics, `localStorage`, exports, or Cloud Sync.
+**What the sensitive tools never persist.** The password generator, strength checker, Pwned Password checker, JWT Inspector, Secret Scanner, File Triage, IOC Extractor, HMAC Generator, File Hash, and Random String tools write nothing to history, reports, analytics, `localStorage`, exports, or Cloud Sync.
 
 **Response streaming limits.** Target responses are capped while streaming rather than after the full body is buffered, so a hostile target cannot exhaust server memory by sending a huge payload.
 
 **Outbound port allowlist.** Scans against user-supplied targets are restricted to web ports (default `80,443,591,3000,8000,8008,8080,8443,8888`, configurable via `CYBERKIT_ALLOWED_OUTBOUND_PORTS`). Without this, the scan endpoints double as a port prober for SSH, MySQL, PostgreSQL, Redis, or MongoDB on any public host. Calls to third-party providers are unaffected.
 
-**SSRF protection.** `resolveAndBlockPrivateIp` rejects loopback, private, link-local, IPv4-mapped IPv6, and decimal or hex encoded address forms.
+**SSRF protection.** `resolveAndBlockPrivateIp` rejects loopback, private, link-local, RFC 6598 CGNAT, IPv4-mapped IPv6, IPv6 NAT64 (`64:ff9b::/96`), 6to4 (`2002::/16`), and decimal/octal/hex encoded address forms, and pins outbound sockets to the verified IP.
 
 **Geolocation over HTTPS.** IP geolocation uses `ipwho.is` over HTTPS. The previous provider refused HTTPS on its free tier, which sent the IP or domain under investigation in cleartext and leaked the subject of the investigation to anyone on the network path.
 
@@ -188,7 +190,7 @@ Deeper reading:
 
 > ⚠️ **Read this before a public deployment.** Without that flag a Route Handler cannot determine the client address, so every visitor shares one rate-limit bucket and the per-IP budget behaves as a global budget. One busy user can drain it for everyone. The per-target budget still applies per hostname and remains a meaningful control. The app logs a one-time warning when it runs in production without the flag. Conversely, do not enable it where clients can set the header themselves, because a forged header bypasses the limit.
 
-**IOC enrichment is opt in, twice over.** By default the IOC Extractor works purely locally. Indicators reach `/api/enrich` only when you tick *"Explicitly allow provider enrichment"* **and** the deployment has `VIRUSTOTAL_API_KEY`, `ABUSEIPDB_API_KEY`, or `URLHAUS_AUTH_KEY` configured. Without a key the route returns `503 ENRICHMENT_NOT_CONFIGURED` and no indicator leaves the browser.
+**IOC enrichment is opt in, twice over.** By default the IOC Extractor works purely locally. Indicators reach `/api/enrich` only when you tick *"Explicitly allow provider enrichment"* **and** the deployment has `VIRUSTOTAL_API_KEY`, `ABUSEIPDB_API_KEY`, `URLHAUS_AUTH_KEY`, `OTX_API_KEY`, or `GREYNOISE_API_KEY` configured. Without a key the route returns `503 ENRICHMENT_NOT_CONFIGURED` and no indicator leaves the browser.
 
 Found a vulnerability? See [`SECURITY.md`](SECURITY.md).
 
@@ -206,11 +208,14 @@ See [`.env.example`](.env.example) for the annotated list.
 | `CLOUD_SYNC_RETENTION_DAYS` | Encrypted sync retention, 1 to 90, default 30 |
 | `CYBERKIT_TRUST_PROXY_HEADERS` | Trust proxy-supplied client IP headers, default `false` |
 | `CYBERKIT_ALLOWED_OUTBOUND_PORTS` | Comma-separated outbound port allowlist for scans |
+| `CRON_SECRET` | Bearer secret authorizing scheduled anonymous sweeps on `/api/watchlist/run` |
 | `NVD_API_KEY` | Higher-rate CVE lookups |
 | `ABUSEIPDB_API_KEY` | IP reputation enrichment |
-| `SHODAN_API_KEY` | Exposed-service enrichment |
-| `VIRUSTOTAL_API_KEY` | IP and file reputation enrichment |
+| `SHODAN_API_KEY` | Exposed-service enrichment (Shodan InternetDB works with no key) |
+| `VIRUSTOTAL_API_KEY` | IP, domain, URL, and file hash reputation enrichment |
 | `URLHAUS_AUTH_KEY` | Malicious URL and IP context |
+| `OTX_API_KEY` | AlienVault OTX threat pulse enrichment (free tier) |
+| `GREYNOISE_API_KEY` | GreyNoise Community internet scanner classification (free tier) |
 
 All API keys are optional. Features that depend on a missing key degrade to a clear "not configured" response rather than failing silently.
 

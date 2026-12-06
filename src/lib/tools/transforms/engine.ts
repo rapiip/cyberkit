@@ -62,9 +62,31 @@ const htmlEntities: Record<string, string> = {
   '=': '&#x3D;',
 };
 
-const reverseHtmlEntities = Object.fromEntries(
-  Object.entries(htmlEntities).map(([key, value]) => [value, key])
-);
+const reverseHtmlEntities: Record<string, string> = {
+  ...Object.fromEntries(Object.entries(htmlEntities).map(([key, value]) => [value.toLowerCase(), key])),
+  '&apos;': "'",
+  '&nbsp;': '\u00a0',
+};
+
+function decodeHtmlEntities(input: string): string {
+  return input.replace(/&(?:#x([0-9a-fA-F]{1,6})|#(\d{1,7})|([a-zA-Z]+));/g, (entity, hex, dec) => {
+    if (hex) {
+      const codePoint = parseInt(hex, 16);
+      if (codePoint >= 0 && codePoint <= 0x10ffff && !(codePoint >= 0xd800 && codePoint <= 0xdfff)) {
+        return String.fromCodePoint(codePoint);
+      }
+      return entity;
+    }
+    if (dec) {
+      const codePoint = parseInt(dec, 10);
+      if (codePoint >= 0 && codePoint <= 0x10ffff && !(codePoint >= 0xd800 && codePoint <= 0xdfff)) {
+        return String.fromCodePoint(codePoint);
+      }
+      return entity;
+    }
+    return reverseHtmlEntities[entity.toLowerCase()] ?? entity;
+  });
+}
 
 const morseMap: Record<string, string> = {
   A: '.-',
@@ -103,6 +125,19 @@ const morseMap: Record<string, string> = {
   7: '--...',
   8: '---..',
   9: '----.',
+  '.': '.-.-.-',
+  ',': '--..--',
+  '?': '..--..',
+  "'": '.----.',
+  '!': '-.-.--',
+  '-': '-....-',
+  ':': '---...',
+  ';': '-.-.-.',
+  '=': '-...-',
+  '+': '.-.-.',
+  '_': '..--.-',
+  '"': '.-..-.',
+  '@': '.--.-.',
   ' ': '/',
 };
 
@@ -197,11 +232,15 @@ function parseXorKey(key: string) {
   if (!key.length) {
     throw new Error('XOR key is required.');
   }
-  if (key.startsWith('0x')) {
-    if (!/^0x[0-9a-fA-F]{2}$/.test(key)) {
-      throw new Error('Hex XOR key must be a single byte like 0x41.');
+  if (/^0x/i.test(key)) {
+    if (/^0x(?:[0-9a-fA-F]{2})+$/i.test(key)) {
+      const hex = key.slice(2);
+      const pairs = hex.match(/.{2}/g) || [];
+      return Uint8Array.from(pairs.map((pair) => parseInt(pair, 16)));
     }
-    return Uint8Array.from([parseInt(key, 16)]);
+    if (/^0x[0-9a-fA-F]+$/i.test(key)) {
+      throw new Error('Hex XOR key must contain complete byte pairs such as 0x41 or 0x4142.');
+    }
   }
   return textEncoder.encode(key);
 }
@@ -306,21 +345,34 @@ export function suggestTransformOperations(input: string): TransformSuggestion[]
       reason: 'Input matches a Base64-like alphabet and padding pattern.',
     });
   }
-  if (/^(?:0x)?[0-9a-fA-F\s:]+$/.test(trimmed) && trimmed.replace(/0x/gi, '').replace(/[^0-9a-fA-F]/g, '').length >= 4) {
+  const compactHex = trimmed.replace(/0x/gi, '').replace(/[^0-9a-fA-F]/g, '');
+  const looksLikeTimestamp = /^\d{2}:\d{2}(?::\d{2})?$/.test(trimmed);
+  if (
+    /^(?:0x)?[0-9a-fA-F\s:]+$/.test(trimmed) &&
+    compactHex.length >= 4 &&
+    compactHex.length % 2 === 0 &&
+    !looksLikeTimestamp
+  ) {
     suggestions.push({
       operationId: 'hex-decode',
       confidence: 'high',
       reason: 'Input looks like hexadecimal byte pairs.',
     });
   }
-  if (/^[01\s]{8,}$/.test(trimmed)) {
+  if (/^[01\s]{8,}$/.test(trimmed) && trimmed.replace(/\s+/g, '').length % 8 === 0) {
     suggestions.push({
       operationId: 'binary-decode',
       confidence: 'high',
       reason: 'Input contains only binary digits and whitespace.',
     });
   }
-  if (/^(?:[.-]+\s+)+(?:[.-]+|\/)$/.test(trimmed) || /^[./\-\s]+$/.test(trimmed)) {
+  const morseTokens = trimmed.split(/\s+/).filter(Boolean);
+  const looksLikeMorse =
+    morseTokens.length >= 2 &&
+    morseTokens.some((token) => token !== '/') &&
+    morseTokens.every((token) => token === '/' || /^[.-]{1,6}$/.test(token)) &&
+    !trimmed.includes('../');
+  if (looksLikeMorse) {
     suggestions.push({
       operationId: 'morse-decode',
       confidence: 'medium',
@@ -371,12 +423,7 @@ export function executeTransformOperationToBytes(
         input.replace(/[&<>"'`=/]/g, (character) => htmlEntities[character] || character)
       );
     case 'html-decode':
-      return textBytesOperation(inputBytes, (input) =>
-        input.replace(
-          /&amp;|&lt;|&gt;|&quot;|&#39;|&#x2F;|&#x60;|&#x3D;/g,
-          (entity) => reverseHtmlEntities[entity] || entity
-        )
-      );
+      return textBytesOperation(inputBytes, decodeHtmlEntities);
     case 'hex-encode':
       return textEncoder.encode(toHex(inputBytes, options.separator ?? ' '));
     case 'hex-decode':
@@ -425,8 +472,16 @@ export function executeTransformOperationToBytes(
     case 'morse-decode':
       return textBytesOperation(inputBytes, (input) =>
         input
-          .split(' / ')
-          .map((word) => word.split(/\s+/).map((token) => reverseMorseMap[token] || token).join(''))
+          .trim()
+          .split(/\s*\/\s*/)
+          .map((word) =>
+            word
+              .trim()
+              .split(/\s+/)
+              .filter(Boolean)
+              .map((token) => reverseMorseMap[token] || token)
+              .join('')
+          )
           .join(' ')
       );
     case 'xor-text':
@@ -472,9 +527,16 @@ export function executeTransformPipelineWithEncodings(
       continue;
     }
     currentBytes = executeTransformOperationToBytes(step.operationId, currentBytes, step.options);
+    let stepOutput: string;
+    try {
+      stepOutput = formatTransformOutput(currentBytes, outputEncoding);
+    } catch {
+      // Intermediate binary bytes (e.g. XOR before Base64 encode) may not be valid UTF-8.
+      stepOutput = `[hex preview] ${formatTransformOutput(currentBytes, 'hex')}`;
+    }
     history.push({
       step,
-      output: formatTransformOutput(currentBytes, outputEncoding),
+      output: stepOutput,
     });
   }
   return {

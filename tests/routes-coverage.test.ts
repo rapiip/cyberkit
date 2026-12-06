@@ -549,7 +549,7 @@ test('a 304 response no longer breaks the header scanner', async () => {
 // ══════════ /api/audit scoring integrity ══════════
 
 test('every documented audit score weight can produce a finding', async () => {
-  const source = await readFile('src/app/api/audit/route.ts', 'utf8');
+  const source = await readFile('src/lib/server/audit/run.ts', 'utf8');
 
   const weightsBlock = source.match(/const SCORE_WEIGHTS = \{([\s\S]*?)\} as const;/);
   assert.ok(weightsBlock, 'SCORE_WEIGHTS block not found');
@@ -565,6 +565,7 @@ test('every documented audit score weight can produce a finding', async () => {
 });
 
 test('audit route reports a missing Referrer-Policy header', async () => {
+  const restoreDns = installDnsMock();
   const restoreTls = installTlsMock({});
   const mocks = installHttpMocks((options) => {
     const path = String(options.path || '/');
@@ -587,10 +588,12 @@ test('audit route reports a missing Referrer-Policy header', async () => {
   } finally {
     mocks.restore();
     restoreTls();
+    restoreDns();
   }
 });
 
 test('audit route flags a leaky Referrer-Policy value', async () => {
+  const restoreDns = installDnsMock();
   const restoreTls = installTlsMock({});
   const mocks = installHttpMocks((options) => {
     const path = String(options.path || '/');
@@ -615,10 +618,12 @@ test('audit route flags a leaky Referrer-Policy value', async () => {
   } finally {
     mocks.restore();
     restoreTls();
+    restoreDns();
   }
 });
 
 test('audit route accepts a strict Referrer-Policy without a finding', async () => {
+  const restoreDns = installDnsMock();
   const restoreTls = installTlsMock({});
   const mocks = installHttpMocks((options) => {
     const path = String(options.path || '/');
@@ -643,6 +648,7 @@ test('audit route accepts a strict Referrer-Policy without a finding', async () 
   } finally {
     mocks.restore();
     restoreTls();
+    restoreDns();
   }
 });
 

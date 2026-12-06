@@ -1,16 +1,24 @@
 import { NextResponse } from 'next/server';
+import net from 'net';
 import tls from 'tls';
 import {
-  assertPublicHostname,
+  assertAllowedOutboundPort,
   consumeRateLimit,
   errorResponse,
-  errorMessage,
   jsonError,
+  normalizeHostname,
   parseJsonBody,
   rateLimitResponse,
   resolveAndBlockPrivateIp,
   TIMEOUTS,
 } from '@/lib/server/scanner';
+import {
+  certificateKeyType,
+  certificateSignatureAlgorithm,
+  isWeakCipherSuite,
+  isWeakSignatureAlgorithm,
+  KEY_MINIMUM_BITS,
+} from '@/lib/server/tls-parse';
 
 interface TlsResult {
   cert: ExtendedPeerCertificate;
@@ -33,14 +41,14 @@ interface Finding {
   scoreDeduction: number;
 }
 
-async function getCertificateInfo(hostname: string): Promise<TlsResult> {
+async function getCertificateInfo(hostname: string, port: number): Promise<TlsResult> {
   const [address] = await resolveAndBlockPrivateIp(hostname);
   return new Promise((resolve, reject) => {
     const socket = tls.connect(
       {
         host: address,
-        port: 443,
-        servername: hostname,
+        port,
+        ...(net.isIP(hostname) === 0 ? { servername: hostname } : {}),
         rejectUnauthorized: false,
       },
       () => {
@@ -66,21 +74,26 @@ async function getCertificateInfo(hostname: string): Promise<TlsResult> {
       socket.destroy();
       reject(new Error('TLS handshake connection timed out'));
     });
-    socket.on('error', (error) => {
+    socket.on('error', () => {
       socket.destroy();
-      reject(error);
+      reject(new Error('Host offline or TLS handshake failed'));
     });
   });
 }
 
 export async function POST(request: Request) {
   try {
-    const body = await parseJsonBody<{ hostname?: unknown }>(request);
+    const body = await parseJsonBody<{ hostname?: unknown; port?: unknown }>(request);
     if (typeof body.hostname !== 'string' || !body.hostname.trim()) {
       return errorResponse('Invalid hostname provided', 400, 'INVALID_HOSTNAME');
     }
 
-    const cleanHost = await assertPublicHostname(body.hostname);
+    const cleanHost = normalizeHostname(body.hostname);
+    const port =
+      body.port !== undefined && body.port !== ''
+        ? assertAllowedOutboundPort(Number(body.port))
+        : 443;
+
     const rate = await consumeRateLimit(request, cleanHost, {
       endpoint: 'ssl',
       ipLimit: 20,
@@ -92,12 +105,15 @@ export async function POST(request: Request) {
 
     let resultData: TlsResult;
     try {
-      resultData = await getCertificateInfo(cleanHost);
+      resultData = await getCertificateInfo(cleanHost, port);
     } catch (tlsError) {
       return NextResponse.json(
         {
           success: false,
-          error: `TLS Connection failed: ${errorMessage(tlsError, 'Host offline or not supporting TLS on port 443')}`,
+          errorCode: 'TLS_CONNECTION_FAILED',
+          message: `TLS Connection failed: ${tlsError instanceof Error ? tlsError.message : 'Host offline or not supporting TLS'}`,
+          error: `TLS Connection failed: ${tlsError instanceof Error ? tlsError.message : 'Host offline or not supporting TLS'}`,
+          retryable: true,
         },
         { status: 502 }
       );
@@ -112,19 +128,18 @@ export async function POST(request: Request) {
     const daysRemaining = validTo
       ? Math.max(0, Math.ceil((validTo.getTime() - now.getTime()) / (1000 * 60 * 60 * 24)))
       : 0;
+    const keyType = certificateKeyType(cert);
     const keyStrength = cert.bits || null;
-    const sigalg = cert.sigalg || 'Unknown';
+    const sigalg = certificateSignatureAlgorithm(cert) || 'Unknown';
     const isSelfSigned = Boolean(
-      cert.issuer &&
-      cert.subject &&
-      JSON.stringify(cert.issuer) === JSON.stringify(cert.subject)
+      cert.issuer && cert.subject && JSON.stringify(cert.issuer) === JSON.stringify(cert.subject)
     );
 
     let score = 100;
     const findings: Finding[] = [];
 
     let protocolSafety: 'pass' | 'warn' | 'fail' = 'pass';
-    if (protocol === 'TLSv1' || protocol === 'TLSv1.1') {
+    if (protocol === 'TLSv1' || protocol === 'TLSv1.1' || protocol === 'SSLv3') {
       score -= 30;
       protocolSafety = 'fail';
       findings.push({
@@ -137,8 +152,8 @@ export async function POST(request: Request) {
 
     let cipherSafety: 'pass' | 'warn' | 'fail' = 'pass';
     if (cipher?.name) {
-      const weakCipherKeywords = ['RC4', '3DES', 'DES', 'CBC', 'NULL', 'EXPORT', 'MD5', 'SHA1'];
-      if (weakCipherKeywords.some((keyword) => cipher.name.toUpperCase().includes(keyword))) {
+      const upperCipher = cipher.name.toUpperCase();
+      if (isWeakCipherSuite(upperCipher) || ['CBC', 'SHA1'].some((keyword) => upperCipher.includes(keyword))) {
         score -= 25;
         cipherSafety = 'fail';
         findings.push({
@@ -151,23 +166,23 @@ export async function POST(request: Request) {
     }
 
     let keySafety: 'pass' | 'warn' | 'fail' = 'pass';
-    const isEcKey = Boolean(cert.asn1Curve || cert.nistCurve);
-    const minimumKeyBits = isEcKey ? 256 : 2048;
+    const minimumKeyBits = KEY_MINIMUM_BITS[keyType] ?? (cert.asn1Curve || cert.nistCurve ? 256 : 2048);
     if (keyStrength && keyStrength < minimumKeyBits) {
       score -= 20;
       keySafety = 'fail';
       findings.push({
         rule: 'Weak Public Key Length',
-        impact: isEcKey
-          ? `Elliptic curve key has only ${keyStrength} bits. Modern ECDSA deployments require at least 256 bits.`
-          : `Public key has only ${keyStrength} bits. Modern RSA deployments require at least 2048 bits.`,
+        impact:
+          keyType === 'ec' || keyType === 'ed25519' || keyType === 'ed448'
+            ? `${keyType.toUpperCase()} key has only ${keyStrength} bits. Minimum required is ${minimumKeyBits} bits.`
+            : `Public key has only ${keyStrength} bits. Modern RSA deployments require at least ${minimumKeyBits} bits.`,
         severity: 'high',
         scoreDeduction: 20,
       });
     }
 
     let signatureSafety: 'pass' | 'warn' | 'fail' = 'pass';
-    if (['md5', 'sha1'].some((weakSig) => sigalg.toLowerCase().includes(weakSig))) {
+    if (isWeakSignatureAlgorithm(sigalg)) {
       score -= 30;
       signatureSafety = 'fail';
       findings.push({
@@ -226,6 +241,8 @@ export async function POST(request: Request) {
     return NextResponse.json({
       success: true,
       hostname: cleanHost,
+      port,
+      keyType,
       subject: cert.subject,
       issuer: cert.issuer,
       validFrom: validFrom?.toISOString(),

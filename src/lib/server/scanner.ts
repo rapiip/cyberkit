@@ -6,6 +6,7 @@ import { createHash } from 'crypto';
 import { NextResponse } from 'next/server';
 import { domainToASCII } from 'url';
 import { logger } from './logger';
+import { redisCommand, redisPipeline } from './redis';
 
 const dnsPromises = dns.promises;
 
@@ -96,48 +97,6 @@ function boundedSet<T>(store: Map<string, CacheEntry<T>>, key: string, value: Ca
   store.set(key, value);
 }
 
-function upstashConfig() {
-  const url = process.env.UPSTASH_REDIS_REST_URL;
-  const token = process.env.UPSTASH_REDIS_REST_TOKEN;
-  return url && token ? { url: url.replace(/\/$/, ''), token } : null;
-}
-
-async function upstashCommand<T>(command: unknown[]) {
-  const config = upstashConfig();
-  if (!config) return null;
-
-  const response = await fetch(`${config.url}/pipeline`, {
-    method: 'POST',
-    headers: {
-      Authorization: `Bearer ${config.token}`,
-      'Content-Type': 'application/json',
-    },
-    body: JSON.stringify([command]),
-  });
-
-  if (!response.ok) throw new Error(`Upstash Redis returned HTTP ${response.status}`);
-  const payload = (await response.json()) as [{ result?: T; error?: string }];
-  if (payload[0]?.error) throw new Error(payload[0].error);
-  return payload[0]?.result ?? null;
-}
-
-async function upstashPipeline(commands: unknown[][]) {
-  const config = upstashConfig();
-  if (!config) return null;
-
-  const response = await fetch(`${config.url}/pipeline`, {
-    method: 'POST',
-    headers: {
-      Authorization: `Bearer ${config.token}`,
-      'Content-Type': 'application/json',
-    },
-    body: JSON.stringify(commands),
-  });
-
-  if (!response.ok) throw new Error(`Upstash Redis returned HTTP ${response.status}`);
-  return (await response.json()) as { result?: unknown; error?: string }[];
-}
-
 function keyPart(value: string) {
   return `sha256:${createHash('sha256').update(value).digest('base64url')}`;
 }
@@ -206,7 +165,7 @@ export async function cachedJson<T>(key: string, ttlMs: number, producer: () => 
   const redisKey = `cyberkit:cache:${keyPart(key)}`;
 
   try {
-    const external = await upstashCommand<string>(['GET', redisKey]);
+    const external = await redisCommand<string>(['GET', redisKey]);
     if (external) return JSON.parse(external) as T;
   } catch {
     // Local memory cache remains the fallback when Redis is unavailable.
@@ -218,7 +177,7 @@ export async function cachedJson<T>(key: string, ttlMs: number, producer: () => 
   const value = await producer();
   boundedSet(memoryCache, key, { value, expiresAt: now + ttlMs });
   try {
-    await upstashCommand(['SET', redisKey, JSON.stringify(value), 'PX', ttlMs]);
+    await redisCommand(['SET', redisKey, JSON.stringify(value), 'PX', ttlMs]);
   } catch {
     // Caching must never fail the user-facing lookup.
   }
@@ -346,7 +305,11 @@ export function normalizeHostname(input: string) {
   if (!host) throw new PublicTargetError('Hostname is required');
 
   if (/^https?:\/\//i.test(host)) {
-    host = new URL(host).hostname;
+    try {
+      host = new URL(host).hostname;
+    } catch {
+      throw new PublicTargetError('Invalid hostname', 400, 'INVALID_HOSTNAME');
+    }
   } else {
     host = host.split('/')[0].split('?')[0].split('#')[0];
     if (host.includes('@')) host = host.split('@').pop() || host;
@@ -385,17 +348,31 @@ export function normalizeTargetUrl(input: string, base?: URL) {
     throw new PublicTargetError('Only HTTP and HTTPS URLs are supported', 400, 'UNSUPPORTED_PROTOCOL');
   }
   if (!/^https?:\/\//i.test(candidate)) {
-    candidate = base ? new URL(candidate, base).toString() : `https://${candidate}`;
+    try {
+      candidate = base ? new URL(candidate, base).toString() : `https://${candidate}`;
+    } catch {
+      throw new PublicTargetError('Invalid URL format', 400, 'INVALID_URL');
+    }
   }
 
-  const url = new URL(candidate);
+  let url: URL;
+  try {
+    url = new URL(candidate);
+  } catch {
+    throw new PublicTargetError('Invalid URL format', 400, 'INVALID_URL');
+  }
   if (url.protocol !== 'http:' && url.protocol !== 'https:') {
     throw new PublicTargetError('Only HTTP and HTTPS URLs are supported');
   }
   url.username = '';
   url.password = '';
   url.hash = '';
-  normalizeHostname(url.hostname);
+  const normalizedHost = normalizeHostname(url.hostname);
+  // Strip trailing dots on DNS names so `example.com.` and `example.com` share
+  // the same rate-limit and cache buckets.
+  if (net.isIP(normalizedHost) === 0 && url.hostname.endsWith('.')) {
+    url.hostname = normalizedHost;
+  }
   return url;
 }
 
@@ -448,43 +425,95 @@ for (const [network, prefix] of [
   nonPublicIpv6Ranges.addSubnet(network, prefix, 'ipv6');
 }
 
-function ipv4FromHexPair(high: string, low: string) {
-  const upper = Number.parseInt(high, 16);
-  const lower = Number.parseInt(low, 16);
-  if (!Number.isInteger(upper) || !Number.isInteger(lower) || upper > 0xffff || lower > 0xffff) return null;
-  return `${upper >>> 8}.${upper & 0xff}.${lower >>> 8}.${lower & 0xff}`;
+function ipv4FromHextets(upper: number, lower: number) {
+  return `${(upper >>> 8) & 0xff}.${upper & 0xff}.${(lower >>> 8) & 0xff}.${lower & 0xff}`;
 }
 
-function mappedIpv4FromIpv6(ip: string) {
-  const normalized = ip.toLowerCase();
-  const dotted = normalized.match(/^::ffff:(\d{1,3}(?:\.\d{1,3}){3})$/);
-  if (dotted && ipv4ToLong(dotted[1]) !== null) return dotted[1];
+/**
+ * Parses an IPv6 address (including compressed `::` and dotted-quad IPv4 tails)
+ * into 8 canonical 16-bit hextets so embedded IPv4 addresses in IPv4-mapped,
+ * 6to4 (`2002::/16`), and NAT64 (`64:ff9b::/96`) forms cannot bypass SSRF checks
+ * via alternative zero-compression or dotted-quad syntax.
+ */
+function parseIpv6Hextets(ip: string): number[] | null {
+  const withoutZone = ip.toLowerCase();
+  if (withoutZone.includes('%')) return null;
 
-  const hexadecimal = normalized.match(
-    /^(?:::ffff:|(?:0{1,4}:){5}ffff:)([0-9a-f]{1,4}):([0-9a-f]{1,4})$/
-  );
-  return hexadecimal ? ipv4FromHexPair(hexadecimal[1], hexadecimal[2]) : null;
-}
+  let working = withoutZone;
+  let trailingHextets: number[] = [];
 
-function sixToFourIpv4(ip: string) {
-  const embedded = ip.toLowerCase().match(/^2002:([0-9a-f]{1,4}):([0-9a-f]{1,4})(?::|$)/);
-  return embedded ? ipv4FromHexPair(embedded[1], embedded[2]) : null;
-}
+  if (working.includes('.')) {
+    const lastColon = working.lastIndexOf(':');
+    if (lastColon === -1) return null;
+    const ipv4Tail = working.slice(lastColon + 1);
+    const v4 = ipv4ToLong(ipv4Tail);
+    if (v4 === null) return null;
+    trailingHextets = [(v4 >>> 16) & 0xffff, v4 & 0xffff];
+    working = working.slice(0, lastColon);
+    if (working.endsWith(':')) {
+      working = `${working}:`;
+    }
+  }
 
-function nat64Ipv4(ip: string) {
-  const embedded = ip.toLowerCase().match(/^64:ff9b::([0-9a-f]{1,4}):([0-9a-f]{1,4})$/);
-  return embedded ? ipv4FromHexPair(embedded[1], embedded[2]) : null;
+  const halves = working.split('::');
+  if (halves.length > 2) return null;
+
+  const parsePart = (part: string): number[] | null => {
+    if (!part) return [];
+    const tokens = part.split(':');
+    const values: number[] = [];
+    for (const token of tokens) {
+      if (!/^[0-9a-f]{1,4}$/.test(token)) return null;
+      values.push(Number.parseInt(token, 16));
+    }
+    return values;
+  };
+
+  const left = parsePart(halves[0]);
+  const right = halves.length === 2 ? parsePart(halves[1]) : [];
+  if (!left || !right) return null;
+
+  const totalProvided = left.length + right.length + trailingHextets.length;
+  if (halves.length === 1) {
+    if (totalProvided !== 8) return null;
+    return [...left, ...trailingHextets];
+  }
+
+  if (totalProvided > 8) return null;
+  const zeros = new Array<number>(8 - totalProvided).fill(0);
+  return [...left, ...zeros, ...right, ...trailingHextets];
 }
 
 function isPrivateIpv6(ip: string) {
-  const mapped = mappedIpv4FromIpv6(ip);
-  if (mapped) return isPrivateIpv4(mapped);
+  const hextets = parseIpv6Hextets(ip);
+  if (!hextets) return true;
 
-  const sixToFour = sixToFourIpv4(ip);
-  if (sixToFour && isPrivateIpv4(sixToFour)) return true;
+  const [h0, h1, h2, h3, h4, h5, h6, h7] = hextets;
 
-  const nat64 = nat64Ipv4(ip);
-  if (nat64 && isPrivateIpv4(nat64)) return true;
+  // IPv4-mapped IPv6 (::ffff:0:0/96)
+  if (h0 === 0 && h1 === 0 && h2 === 0 && h3 === 0 && h4 === 0 && h5 === 0xffff) {
+    return isPrivateIpv4(ipv4FromHextets(h6, h7));
+  }
+
+  // Deprecated IPv4-compatible (::/96) and IPv4-translated (::ffff:0:0:0/96)
+  if (h0 === 0 && h1 === 0 && h2 === 0 && h3 === 0 && ((h4 === 0 && h5 === 0) || (h4 === 0xffff && h5 === 0))) {
+    return true;
+  }
+
+  // 6to4 (2002::/16) embeds an IPv4 address in hextets 1 and 2
+  if (h0 === 0x2002) {
+    if (isPrivateIpv4(ipv4FromHextets(h1, h2))) return true;
+  }
+
+  // NAT64 well-known prefix (64:ff9b::/96) embeds an IPv4 address in hextets 6 and 7
+  if (h0 === 0x0064 && h1 === 0xff9b && h2 === 0 && h3 === 0 && h4 === 0 && h5 === 0) {
+    if (isPrivateIpv4(ipv4FromHextets(h6, h7))) return true;
+  }
+
+  // NAT64 local-use prefix (64:ff9b:1::/48)
+  if (h0 === 0x0064 && h1 === 0xff9b && h2 === 0x0001) {
+    return true;
+  }
 
   const globallyRoutable =
     globallyRoutableIpv6Ranges.check(ip, 'ipv6') || globallyRoutableIetfIpv6Ranges.check(ip, 'ipv6');
@@ -529,6 +558,21 @@ export async function assertPublicHostname(hostname: string) {
   return host;
 }
 
+function nextRedirectInit(init: CyberKitRequestInit, status: number, previousUrl: URL, nextUrl: URL): CyberKitRequestInit {
+  const next: CyberKitRequestInit = { ...init };
+  if (status === 303 && next.method && next.method.toUpperCase() !== 'GET' && next.method.toUpperCase() !== 'HEAD') {
+    next.method = 'GET';
+    delete next.body;
+  }
+  if (previousUrl.origin !== nextUrl.origin && next.headers) {
+    const cleaned = new Headers(next.headers);
+    cleaned.delete('authorization');
+    cleaned.delete('cookie');
+    next.headers = cleaned;
+  }
+  return next;
+}
+
 export async function fetchPublicHttp(
   url: URL,
   init: CyberKitRequestInit = {},
@@ -536,16 +580,19 @@ export async function fetchPublicHttp(
   maxRedirects = OUTBOUND_LIMITS.maxRedirects
 ) {
   let current = new URL(url);
+  let currentInit = init;
   const deadlineAt = Date.now() + timeoutMs;
   for (let redirectCount = 0; redirectCount <= maxRedirects; redirectCount += 1) {
     const remainingMs = deadlineAt - Date.now();
     if (remainingMs <= 0) throw httpTimeoutError();
-    const response = await requestPublicHttp(current, init, remainingMs);
+    const response = await requestPublicHttp(current, currentInit, remainingMs);
 
     if (![301, 302, 303, 307, 308].includes(response.status)) return response;
     const location = response.headers.get('location');
     if (!location) return response;
-    current = normalizeTargetUrl(location, current);
+    const nextUrl = normalizeTargetUrl(location, current);
+    currentInit = nextRedirectInit(currentInit, response.status, current, nextUrl);
+    current = nextUrl;
   }
 
   throw new PublicTargetError('Too many redirects from target', 508);
@@ -564,18 +611,21 @@ export async function fetchPublicHttpWithRedirects(
   maxRedirects = OUTBOUND_LIMITS.maxRedirects
 ) {
   let current = new URL(url);
+  let currentInit = init;
   const redirectChain: RedirectHop[] = [];
   const deadlineAt = Date.now() + timeoutMs;
   for (let redirectCount = 0; redirectCount <= maxRedirects; redirectCount += 1) {
     const remainingMs = deadlineAt - Date.now();
     if (remainingMs <= 0) throw httpTimeoutError();
-    const response = await requestPublicHttp(current, init, remainingMs);
+    const response = await requestPublicHttp(current, currentInit, remainingMs);
     const location = response.headers.get('location') || undefined;
     redirectChain.push({ url: current.toString(), status: response.status, location });
     if (![301, 302, 303, 307, 308].includes(response.status) || !location) {
       return { response, redirectChain, finalUrl: current };
     }
-    current = normalizeTargetUrl(location, current);
+    const nextUrl = normalizeTargetUrl(location, current);
+    currentInit = nextRedirectInit(currentInit, response.status, current, nextUrl);
+    current = nextUrl;
   }
   throw new PublicTargetError('Too many redirects from target', 508, 'TOO_MANY_REDIRECTS');
 }
@@ -636,7 +686,11 @@ async function requestPublicHttp(targetUrl: URL, init: CyberKitRequestInit, time
   };
 
   if (isHttps) {
-    options.servername = targetUrl.hostname;
+    const bareHost = targetUrl.hostname.replace(/^\[|\]$/g, '');
+    // RFC 6066 forbids IP address literals in TLS SNI.
+    if (net.isIP(bareHost) === 0) {
+      options.servername = bareHost;
+    }
     if (init.allowUntrustedCerts) {
       options.rejectUnauthorized = false;
     }
@@ -668,8 +722,12 @@ async function requestPublicHttp(targetUrl: URL, init: CyberKitRequestInit, time
       if (settled) return;
       settled = true;
       clearAbsoluteTimeout();
-      if (responseStream && !responseStream.destroyed) responseStream.destroy();
-      if (req && !req.destroyed) req.destroy();
+      if (responseStream && !responseStream.destroyed && typeof responseStream.destroy === 'function') {
+        responseStream.destroy();
+      }
+      if (req && !req.destroyed && typeof req.destroy === 'function') {
+        req.destroy();
+      }
       reject(error);
     };
     const succeed = (response: Response) => {
@@ -701,7 +759,7 @@ async function requestPublicHttp(targetUrl: URL, init: CyberKitRequestInit, time
         received += chunk.byteLength;
         if (received > maxResponseBytes) {
           logger.warn('requestPublicHttp response too large', {
-            provider: targetUrl.hostname,
+            provider: 'target-http',
             errorCategory: 'RESPONSE_TOO_LARGE',
           });
           fail(
@@ -739,7 +797,7 @@ async function requestPublicHttp(targetUrl: URL, init: CyberKitRequestInit, time
           Object.defineProperty(response, 'url', { value: targetUrl.toString() });
           Object.defineProperty(response, 'cyberkitUpstreamStatus', { value: res.statusCode ?? null });
           logger.info('requestPublicHttp success', {
-            provider: targetUrl.hostname,
+            provider: 'target-http',
             latencyMs,
             status: response.status,
           });
@@ -755,7 +813,7 @@ async function requestPublicHttp(targetUrl: URL, init: CyberKitRequestInit, time
     req.on('timeout', () => {
       const latencyMs = Date.now() - startTime;
       logger.warn('requestPublicHttp timeout', {
-        provider: targetUrl.hostname,
+        provider: 'target-http',
         latencyMs,
         errorCategory: 'NETWORK_ERROR',
         timeout: true,
@@ -766,7 +824,7 @@ async function requestPublicHttp(targetUrl: URL, init: CyberKitRequestInit, time
       if (settled) return;
       const latencyMs = Date.now() - startTime;
       logger.error('requestPublicHttp error', {
-        provider: targetUrl.hostname,
+        provider: 'target-http',
         latencyMs,
         errorCategory: 'NETWORK_ERROR',
       }, err);
@@ -774,7 +832,7 @@ async function requestPublicHttp(targetUrl: URL, init: CyberKitRequestInit, time
     });
     const absoluteTimeoutId = setTimeout(() => {
       logger.warn('requestPublicHttp absolute deadline exceeded', {
-        provider: targetUrl.hostname,
+        provider: 'target-http',
         latencyMs: Date.now() - startTime,
         errorCategory: 'NETWORK_ERROR',
         timeout: true,
@@ -813,9 +871,11 @@ let warnedAboutSharedRateLimitBucket = false;
  */
 export function clientIpFromRequest(request: Request) {
   if (process.env.CYBERKIT_TRUST_PROXY_HEADERS === 'true') {
+    // Prefer single-value edge-stamped headers over client-appendable x-forwarded-for.
+    const edgeIp = request.headers.get('cf-connecting-ip')?.trim() || request.headers.get('x-real-ip')?.trim();
+    if (edgeIp && net.isIP(edgeIp)) return edgeIp;
     const forwarded = request.headers.get('x-forwarded-for')?.split(',')[0]?.trim();
-    const proxyIp = forwarded || request.headers.get('x-real-ip') || request.headers.get('cf-connecting-ip');
-    if (proxyIp && net.isIP(proxyIp)) return proxyIp;
+    if (forwarded && net.isIP(forwarded)) return forwarded;
   }
 
   if (process.env.NODE_ENV === 'production' && !warnedAboutSharedRateLimitBucket) {
@@ -834,15 +894,20 @@ async function hitBucket(key: string, limit: number, windowMs: number) {
   const externalKey = `cyberkit:rate:${keyPart(key)}`;
 
   try {
-    const results = await upstashPipeline([
+    const results = await redisPipeline([
       ['INCR', externalKey],
-      ['PEXPIRE', externalKey, windowMs],
+      ['PEXPIRE', externalKey, windowMs, 'NX'],
       ['PTTL', externalKey],
     ]);
     if (results) {
       const count = Number(results[0]?.result || 0);
-      const ttl = Math.max(0, Number(results[2]?.result || windowMs));
-      return count <= limit ? 0 : Math.ceil(ttl / 1000);
+      const rawTtl = Number(results[2]?.result);
+      // Guard against missing expiry (-1) so keys never persist forever or return retryAfter=0 when over limit.
+      if (rawTtl < 0) {
+        redisCommand(['PEXPIRE', externalKey, windowMs]).catch(() => undefined);
+      }
+      const effectiveTtl = rawTtl > 0 ? rawTtl : windowMs;
+      return count <= limit ? 0 : Math.max(1, Math.ceil(effectiveTtl / 1000));
     }
   } catch {
     // Fall back to bounded in-memory counters for local development.
@@ -852,7 +917,7 @@ async function hitBucket(key: string, limit: number, windowMs: number) {
   const nextValue = entry && entry.expiresAt > now ? entry.value + 1 : 1;
   const expiresAt = entry && entry.expiresAt > now ? entry.expiresAt : now + windowMs;
   boundedSet(memoryCounters, key, { value: nextValue, expiresAt });
-  return nextValue <= limit ? 0 : Math.ceil((expiresAt - now) / 1000);
+  return nextValue <= limit ? 0 : Math.max(1, Math.ceil((expiresAt - now) / 1000));
 }
 
 export async function consumeRateLimit(request: Request, hostname: string, options: RateLimitOptions) {
@@ -907,6 +972,27 @@ export function rateLimitResponse(retryAfter: number) {
 }
 
 export async function parseJsonBody<T extends Record<string, unknown>>(request: Request, maxBytes = 1024 * 1024) {
+  // Block cross-site simple POST requests (e.g. text/plain no-cors form/fetch CSRF).
+  const secFetchSite = request.headers.get('sec-fetch-site')?.trim().toLowerCase();
+  const originHeader = request.headers.get('origin')?.trim();
+  if (secFetchSite === 'cross-site') {
+    throw new PublicTargetError('Cross-site requests are not allowed', 403, 'CROSS_ORIGIN_FORBIDDEN');
+  }
+  if (originHeader) {
+    try {
+      const requestOrigin = new URL(request.url).origin;
+      if (originHeader !== requestOrigin) {
+        throw new PublicTargetError('Cross-origin requests are not allowed', 403, 'CROSS_ORIGIN_FORBIDDEN');
+      }
+    } catch (error) {
+      if (error instanceof PublicTargetError) throw error;
+    }
+    const contentType = request.headers.get('content-type')?.trim().toLowerCase() ?? '';
+    if (contentType && !contentType.startsWith('application/json')) {
+      throw new PublicTargetError('Content-Type must be application/json', 415, 'UNSUPPORTED_MEDIA_TYPE');
+    }
+  }
+
   const declaredLength = request.headers.get('content-length');
   const contentLength = declaredLength === null ? 0 : Number(declaredLength);
   if (declaredLength !== null && (!Number.isSafeInteger(contentLength) || contentLength < 0)) {
@@ -938,6 +1024,7 @@ export async function parseJsonBody<T extends Record<string, unknown>>(request: 
     throw new PublicTargetError('Invalid JSON request body');
   }
 
+  let parsed: unknown;
   try {
     const bytes = new Uint8Array(total);
     let offset = 0;
@@ -945,10 +1032,15 @@ export async function parseJsonBody<T extends Record<string, unknown>>(request: 
       bytes.set(chunk, offset);
       offset += chunk.byteLength;
     }
-    return JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes)) as T;
+    parsed = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes));
   } catch {
     throw new PublicTargetError('Invalid JSON request body');
   }
+
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    throw new PublicTargetError('Request body must be a JSON object', 400, 'INVALID_JSON_BODY');
+  }
+  return parsed as T;
 }
 
 export function envHeader(name: string, header: string) {
