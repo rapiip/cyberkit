@@ -221,14 +221,13 @@ All API keys are optional. Features that depend on a missing key degrade to a cl
 
 ### Local Redis without an Upstash account
 
-Cloud Sync, Redis-backed caching, and distributed rate limiting need a Redis REST endpoint. For local development, `scripts/upstash-stub.mjs` serves the same REST shape from a single file-backed Node process:
+Cloud Sync, Redis-backed caching, and distributed rate limiting need a Redis REST endpoint. For local development, `scripts/upstash-stub.mjs` serves the same REST shape from a single file-backed Node process, and `npm run dev` starts it automatically whenever `UPSTASH_REDIS_REST_URL` points to `http://127.0.0.1:8079` (or `localhost`):
 
 ```bash
-npm run redis:stub   # terminal 1, listens on 127.0.0.1:8079
-npm run dev          # terminal 2
+npm run dev          # starts both the local Upstash stub and Next.js on port 3001
 ```
 
-It prints the URL and token to paste into `.env.local`:
+You can still run the stub standalone with `npm run redis:stub`, or skip auto-start with `CYBERKIT_NO_REDIS_STUB=1`. Set these values in `.env.local`:
 
 ```bash
 UPSTASH_REDIS_REST_URL=http://127.0.0.1:8079

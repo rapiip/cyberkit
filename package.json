@@ -6,7 +6,8 @@
     "node": ">=20.9.0"
   },
   "scripts": {
-    "dev": "next dev -p 3001",
+    "dev": "node scripts/dev-with-stub.mjs",
+    "dev:raw": "next dev -p 3001",
     "redis:stub": "node scripts/upstash-stub.mjs",
     "clean:stub": "node scripts/clean-upstash-stub.mjs",
     "prebuild": "node scripts/clean-next-dev-types.mjs",
