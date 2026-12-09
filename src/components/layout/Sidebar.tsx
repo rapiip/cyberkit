@@ -169,7 +169,8 @@ export default function Sidebar() {
               role="dialog"
               aria-modal="true"
               aria-label="Mobile navigation"
-              className="relative h-full w-[260px] max-w-[85vw] border-r border-border bg-surface"
+              className="relative h-full w-[260px] max-w-[85vw] border-r border-border bg-[var(--surface)] shadow-2xl isolate"
+              style={{ backgroundColor: 'var(--surface)' }}
               onClick={(event) => event.stopPropagation()}
             >
               <button

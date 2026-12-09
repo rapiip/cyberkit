@@ -9,7 +9,7 @@ type StatePanelProps = {
   action?: ReactNode;
   tone?: Tone;
   compact?: boolean;
-  headingAs?: 'h1' | 'h2';
+  headingAs?: 'h1' | 'h2' | 'h3';
 };
 
 const toneStyles: Record<Tone, { card: string; iconBox: string; role?: string }> = {

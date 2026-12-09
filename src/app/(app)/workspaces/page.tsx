@@ -70,7 +70,9 @@ export default function WorkspacesPage() {
                   {workspace.description}
                 </p>
                 <div className="mt-4 flex items-center justify-between border-t border-border pt-4 text-xs">
-                  <span className="text-muted-foreground">{workspace.toolIds.length} capabilities</span>
+                  <span className="text-muted-foreground">
+                      {workspace.toolIds.length} {workspace.toolIds.length === 1 ? 'capability' : 'capabilities'}
+                    </span>
                   <span className="flex items-center gap-1 text-[color:var(--workspace-ink)]">
                     Open workspace <ArrowRight size={13} />
                   </span>

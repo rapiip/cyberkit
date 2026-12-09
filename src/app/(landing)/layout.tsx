@@ -2,7 +2,7 @@ import type { Metadata } from 'next';
 import './landing.css';
 
 export const metadata: Metadata = {
-  title: 'CyberKit — Cybersecurity Toolkit',
+  title: { absolute: 'CyberKit — Cybersecurity Toolkit' },
   description:
     'A fast, unified cybersecurity toolkit for web security checks, DNS analysis, encoding, hashing, file inspection, and security learning labs.',
   alternates: { canonical: '/' },

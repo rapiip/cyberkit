@@ -130,6 +130,7 @@ export default function WorkspaceReportPanel({ workspace }: { workspace: Workspa
           {reportable ? (
             <StatePanel
               compact
+              headingAs="h3"
               icon={<ClipboardList size={22} />}
               title="No results collected yet"
               description="Run one or more capability panels in this workspace. Successful runs are collected here so you can assemble a single cross-tool report."
@@ -137,6 +138,7 @@ export default function WorkspaceReportPanel({ workspace }: { workspace: Workspa
           ) : (
             <StatePanel
               compact
+              headingAs="h3"
               icon={<ShieldCheck size={22} />}
               title="Reporting is disabled for this workspace"
               description="Every panel here is privacy-restricted, so its inputs and results are never written to reports, exports, history, or Cloud Sync. Use the per-panel result view instead."

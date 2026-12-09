@@ -15,13 +15,13 @@
   --color-muted: var(--muted);
   --color-muted-foreground: var(--muted-fg);
 
-  --color-cyber-cyan: #bdaaff;
-  --color-cyber-green: #92dab9;
-  --color-cyber-purple: #c29fdc;
-  --color-cyber-pink: #e1a2be;
-  --color-cyber-amber: #ebc48e;
-  --color-cyber-red: #ee9d9d;
-  --color-cyber-blue: #a0c5eb;
+  --color-cyber-cyan: var(--cyber-cyan);
+  --color-cyber-green: var(--cyber-green);
+  --color-cyber-purple: var(--cyber-purple);
+  --color-cyber-pink: var(--cyber-pink);
+  --color-cyber-amber: var(--cyber-amber);
+  --color-cyber-red: var(--cyber-red);
+  --color-cyber-blue: var(--cyber-blue);
 
   --color-severity-critical: #ef4444;
   --color-severity-high: #f97316;
@@ -29,9 +29,9 @@
   --color-severity-low: #22c55e;
   --color-severity-info: #3b82f6;
 
-  --color-status-pass: #92dab9;
-  --color-status-warn: #ebc48e;
-  --color-status-fail: #ee9d9d;
+  --color-status-pass: var(--status-pass);
+  --color-status-warn: var(--status-warn);
+  --color-status-fail: var(--status-fail);
 
   --font-sans: var(--font-geist-sans);
   --font-mono: var(--font-geist-mono);
@@ -52,6 +52,16 @@
   --accent-soft: rgba(189, 170, 255, 0.12);
   --accent-border: rgba(189, 170, 255, 0.22);
   --header-bg: rgba(24, 23, 31, 0.95);
+  --cyber-cyan: #bdaaff;
+  --cyber-green: #92dab9;
+  --cyber-purple: #c29fdc;
+  --cyber-pink: #e1a2be;
+  --cyber-amber: #ebc48e;
+  --cyber-red: #ee9d9d;
+  --cyber-blue: #a0c5eb;
+  --status-pass: #92dab9;
+  --status-warn: #ebc48e;
+  --status-fail: #ee9d9d;
   --sidebar-width: 232px;
   --sidebar-collapsed: 72px;
   --header-height: 68px;
@@ -83,15 +93,25 @@
   --accent-soft: rgba(103, 72, 214, 0.1);
   --accent-border: rgba(103, 72, 214, 0.28);
   --header-bg: rgba(255, 255, 255, 0.92);
+  --cyber-cyan: #5b3fd1;
+  --cyber-green: #167a53;
+  --cyber-purple: #6f42b5;
+  --cyber-pink: #b03a6e;
+  --cyber-amber: #92540a;
+  --cyber-red: #c23535;
+  --cyber-blue: #2463a6;
+  --status-pass: #167a53;
+  --status-warn: #92540a;
+  --status-fail: #c23535;
   --color-cyber-cyan: #5b3fd1;
   --color-cyber-green: #167a53;
   --color-cyber-purple: #6f42b5;
   --color-cyber-pink: #b03a6e;
-  --color-cyber-amber: #a36210;
+  --color-cyber-amber: #92540a;
   --color-cyber-red: #c23535;
   --color-cyber-blue: #2463a6;
   --color-status-pass: #167a53;
-  --color-status-warn: #9f5f0c;
+  --color-status-warn: #92540a;
   --color-status-fail: #c23535;
 }
 
