@@ -34,7 +34,7 @@
 .signal-field::before, .signal-field::after { position: absolute; content: ''; pointer-events: none; }
 .signal-field::before { inset: 50% 0 auto; border-top: 1px dashed #9184ad30; }
 .signal-field::after { inset: 0 auto 0 50%; border-left: 1px dashed #9184ad30; }
-.signal-field img { position: absolute; inset: 0; margin: auto; z-index: 1; width: 100%; height: 96%; object-fit: contain; filter: drop-shadow(7px 12px 9px #0d0b1770); }
+.signal-field img { position: absolute; inset: 24px; margin: auto; z-index: 1; width: calc(100% - 48px); height: calc(100% - 48px); object-fit: contain; filter: drop-shadow(7px 12px 9px #0d0b1770); }
 .signal-field i { position: absolute; width: 14px; height: 14px; border-color: #867b9b; border-style: solid; }
 .signal-field i:nth-child(1) { left: 0; top: 0; border-width: 1px 0 0 1px; }
 .signal-field i:nth-child(2) { right: 0; top: 0; border-width: 1px 1px 0 0; }

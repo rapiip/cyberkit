@@ -56,7 +56,7 @@ export default function LandingClient({ stats }: { stats: CatalogStats }) {
               </div>
             </div>
             <figure className="signal-figure">
-              <div className="signal-field" aria-hidden="true">
+              <div className="signal-field p-6" aria-hidden="true">
                 <i /><i /><i /><i />
                 <Image src="/signal-knot.webp" width={986} height={1000} alt="" preload sizes="(max-width: 700px) 72vw, 390px" />
               </div>

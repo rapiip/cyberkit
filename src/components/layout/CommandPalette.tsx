@@ -5,6 +5,10 @@ import { useRouter } from 'next/navigation';
 import { AnimatePresence, motion } from 'framer-motion';
 import { Command, Search, Terminal, X } from 'lucide-react';
 import {
+  readThemePreference,
+  saveThemePreference,
+} from '@/components/ThemeProvider';
+import {
   nextSelectionIndex,
   parseValueCommand,
   searchWorkspaceNavigation,
@@ -15,7 +19,8 @@ interface PaletteEntry {
   key: string;
   name: string;
   description: string;
-  href: string;
+  href?: string;
+  onSelect?: () => void;
   badge: string;
 }
 
@@ -30,6 +35,23 @@ export default function CommandPalette() {
   const valueCommand = useMemo(() => parseValueCommand(query), [query]);
   const searchResults = useMemo(() => searchWorkspaceNavigation(query).slice(0, 8), [query]);
   const pageResults = useMemo(() => searchAppPages(query), [query]);
+
+  const closePalette = useCallback(() => {
+    setOpen(false);
+    setQuery('');
+    setSelectedIndex(0);
+  }, []);
+
+  const toggleTheme = useCallback(() => {
+    const current = readThemePreference();
+    const isLight =
+      current === 'light' ||
+      (current === 'system' &&
+        typeof window !== 'undefined' &&
+        window.matchMedia('(prefers-color-scheme: light)').matches);
+    saveThemePreference(isLight ? 'dark' : 'light');
+    closePalette();
+  }, [closePalette]);
 
   /**
    * A value command ("dns example.com") is promoted above plain navigation
@@ -54,7 +76,27 @@ export default function CommandPalette() {
       href: page.href,
       badge: 'page',
     }));
-    const combined = [...base, ...pages].slice(0, 8);
+
+    const trimmedQuery = query.trim().toLowerCase();
+    const themeAction: PaletteEntry = {
+      key: 'action-toggle-theme',
+      name: 'Toggle Theme (Light / Dark)',
+      description: 'Switch the CyberKit console between Light and Dark mode',
+      onSelect: toggleTheme,
+      badge: 'action',
+    };
+    const matchesThemeQuery =
+      trimmedQuery === '' ||
+      ['theme', 'light', 'dark', 'toggle', 'appearance', 'mode'].some(
+        (keyword) => keyword.includes(trimmedQuery) || trimmedQuery.includes(keyword)
+      );
+
+    const combined = matchesThemeQuery
+      ? trimmedQuery === ''
+        ? [...base, ...pages].slice(0, 7).concat(themeAction)
+        : [themeAction, ...base, ...pages].slice(0, 8)
+      : [...base, ...pages].slice(0, 8);
+
     if (!valueCommand) return combined;
     return [
       {
@@ -66,15 +108,9 @@ export default function CommandPalette() {
       },
       ...combined.slice(0, 7),
     ];
-  }, [searchResults, pageResults, valueCommand]);
+  }, [searchResults, pageResults, valueCommand, query, toggleTheme]);
 
   const safeSelectedIndex = Math.min(selectedIndex, Math.max(entries.length - 1, 0));
-
-  const closePalette = useCallback(() => {
-    setOpen(false);
-    setQuery('');
-    setSelectedIndex(0);
-  }, []);
 
   useEffect(() => {
     if (open) return;
@@ -152,9 +188,15 @@ export default function CommandPalette() {
     el?.scrollIntoView({ block: 'nearest' });
   }, [open, safeSelectedIndex]);
 
-  const navigate = (href: string) => {
-    router.push(href);
-    closePalette();
+  const activateEntry = (entry: PaletteEntry) => {
+    if (entry.onSelect) {
+      entry.onSelect();
+      return;
+    }
+    if (entry.href) {
+      router.push(entry.href);
+      closePalette();
+    }
   };
 
   const handleKeyDown = (event: React.KeyboardEvent<HTMLInputElement>) => {
@@ -165,7 +207,7 @@ export default function CommandPalette() {
       event.preventDefault();
       setSelectedIndex((index) => nextSelectionIndex(index, 'previous', entries.length));
     } else if (event.key === 'Enter' && entries[safeSelectedIndex]) {
-      navigate(entries[safeSelectedIndex].href);
+      activateEntry(entries[safeSelectedIndex]);
     }
   };
 
@@ -231,7 +273,7 @@ export default function CommandPalette() {
                           : 'border-transparent hover:border-[color:var(--accent-border)] hover:bg-surface-hover'
                       }`}
                       onMouseEnter={() => setSelectedIndex(index)}
-                      onClick={() => navigate(entry.href)}
+                      onClick={() => activateEntry(entry)}
                     >
                       <span className="min-w-0 flex-1">
                         <span className="block text-sm font-medium">{entry.name}</span>

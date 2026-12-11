@@ -3,6 +3,7 @@
 import Link from 'next/link';
 import BrandMark from '@/components/BrandMark';
 import { CommandPaletteTrigger } from '@/components/layout/CommandPalette';
+import { ThemeToggleButton } from '@/components/layout/ConsoleHeader';
 import { usePathname } from 'next/navigation';
 import { useEffect, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'framer-motion';
@@ -146,7 +147,10 @@ export default function Sidebar() {
           </button>
           <span className="truncate pr-2 text-base font-semibold tracking-tight">{context.short ?? context.page}</span>
         </div>
-        <CommandPaletteTrigger />
+        <div className="flex shrink-0 items-center gap-2">
+          <ThemeToggleButton />
+          <CommandPaletteTrigger />
+        </div>
       </div>
 
       <AnimatePresence>
