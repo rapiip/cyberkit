@@ -34,7 +34,10 @@ export async function loadWatchlist(watchId: string): Promise<WatchlistState> {
 
 export async function saveWatchlist(watchId: string, state: WatchlistState): Promise<WatchlistState> {
   const normalized = normalizeState({ ...state, updatedAt: new Date().toISOString() });
-  await kvSetJson(watchStorageKey(watchId), normalized, WATCHLIST_TTL_SECONDS);
+  // A cleared watchlist must persist in Redis when configured, including on reconnect.
+  await kvSetJson(watchStorageKey(watchId), normalized, WATCHLIST_TTL_SECONDS, {
+    fallbackToMemory: normalized.targets.length > 0,
+  });
   if (normalized.targets.length > 0) {
     await addToIndex(watchId);
   }

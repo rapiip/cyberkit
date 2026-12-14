@@ -10,6 +10,8 @@
 export const SHARE_FORMAT_VERSION = 1;
 export const SHARE_MAX_AGE_DAYS = 7;
 export const SHARE_MAX_CIPHERTEXT_CHARS = 1_400_000;
+export const SHARE_ID_PATTERN = /^[A-Za-z0-9_-]{16}$/;
+export const SHARE_DELETE_TOKEN_PATTERN = /^[A-Za-z0-9_-]{32,64}$/;
 
 export interface ShareEnvelope {
   version: 1;

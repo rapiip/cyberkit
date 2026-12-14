@@ -25,6 +25,7 @@ interface WatchlistStore {
   watchId: string;
   loaded: boolean;
   syncing: boolean;
+  clearing: boolean;
   runningTargetId: string | null;
   syncError: string | null;
   load: () => Promise<void>;
@@ -34,7 +35,7 @@ interface WatchlistStore {
   updateTarget: (targetId: string, patch: Partial<WatchTarget>) => void;
   acknowledgeAlert: (alertId: string) => void;
   clearAlerts: () => void;
-  clearAllLocal: () => void;
+  clearAll: () => Promise<boolean>;
   runTarget: (targetId: string) => Promise<string | null>;
   runDue: () => Promise<string | null>;
   syncNow: () => Promise<void>;
@@ -75,23 +76,33 @@ function normalizeUrl(url: string) {
   }
 }
 
-async function pushState(watchId: string, state: WatchlistState) {
+let pendingWrite = Promise.resolve();
+
+function pushState(watchId: string, state: WatchlistState) {
+  // A clear must reach the server after edits already queued by this browser.
+  const write = pendingWrite.then(() => sendState(watchId, state));
+  pendingWrite = write.then(() => undefined, () => undefined);
+  return write;
+}
+
+async function sendState(watchId: string, state: WatchlistState) {
   if (!watchId) return;
   const response = await fetch('/api/watchlist', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', 'x-watch-id': watchId },
     body: JSON.stringify({ state }),
   });
-  if (!response.ok) {
-    let message = `Sync failed (HTTP ${response.status})`;
-    try {
-      const payload = (await response.json()) as { message?: string };
-      if (payload.message) message = payload.message;
-    } catch {
-      // Ignore parse failure on error responses.
-    }
-    throw new Error(message);
+  const payload = (await response.json().catch(() => null)) as {
+    success?: boolean;
+    updatedAt?: string;
+    message?: string;
+  } | null;
+  if (!response.ok || payload?.success !== true) {
+    throw new Error(payload?.message || `Sync failed (HTTP ${response.status})`);
   }
+  return typeof payload?.updatedAt === 'string' && Number.isFinite(Date.parse(payload.updatedAt))
+    ? payload.updatedAt
+    : undefined;
 }
 
 async function pullState(watchId: string): Promise<WatchlistState | null> {
@@ -142,16 +153,18 @@ export const useWatchlistStore = create<WatchlistStore>((set, get) => ({
   watchId: '',
   loaded: false,
   syncing: false,
+  clearing: false,
   runningTargetId: null,
   syncError: null,
   load: async () => {
+    if (get().clearing) return;
     const local = readLocal();
     const watchId = watchIdFromStorage();
     set({ state: local, watchId, loaded: true });
     if (!watchId) return;
     try {
       const server = await pullState(watchId);
-      if (!server) return;
+      if (!server || get().clearing || get().state !== local) return;
       if (Date.parse(server.updatedAt) > Date.parse(local.updatedAt)) {
         writeLocal(server);
         set({ state: server });
@@ -165,6 +178,7 @@ export const useWatchlistStore = create<WatchlistStore>((set, get) => ({
     return added[0] ?? null;
   },
   addTargets: (inputs) => {
+    if (get().clearing) return [];
     const current = get().state;
     const remaining = Math.max(0, WATCH_LIMITS.maxTargets - current.targets.length);
     if (remaining === 0 || inputs.length === 0) return [];
@@ -190,6 +204,7 @@ export const useWatchlistStore = create<WatchlistStore>((set, get) => ({
     return created;
   },
   removeTarget: (targetId) => {
+    if (get().clearing) return;
     const current = get().state;
     const snapshots = { ...current.snapshots };
     delete snapshots[targetId];
@@ -207,6 +222,7 @@ export const useWatchlistStore = create<WatchlistStore>((set, get) => ({
     });
   },
   updateTarget: (targetId, patch) => {
+    if (get().clearing) return;
     const current = get().state;
     const state: WatchlistState = {
       ...current,
@@ -220,6 +236,7 @@ export const useWatchlistStore = create<WatchlistStore>((set, get) => ({
     });
   },
   acknowledgeAlert: (alertId) => {
+    if (get().clearing) return;
     const current = get().state;
     const state: WatchlistState = {
       ...current,
@@ -233,6 +250,7 @@ export const useWatchlistStore = create<WatchlistStore>((set, get) => ({
     });
   },
   clearAlerts: () => {
+    if (get().clearing) return;
     const current = get().state;
     const state: WatchlistState = {
       ...current,
@@ -246,18 +264,26 @@ export const useWatchlistStore = create<WatchlistStore>((set, get) => ({
       set({ syncError: error instanceof Error ? error.message : 'Sync failed.' });
     });
   },
-  clearAllLocal: () => {
-    const empty = emptyWatchlistState();
-    set({ state: empty, syncError: null });
-    if (typeof window !== 'undefined') {
-      try {
-        localStorage.removeItem(STATE_STORAGE_KEY);
-      } catch {
-        // Nothing to clear.
-      }
+  clearAll: async () => {
+    const { watchId, clearing, syncing, runningTargetId } = get();
+    if (clearing || syncing || runningTargetId) return false;
+    set({ clearing: true, syncError: null });
+    try {
+      const empty = { ...emptyWatchlistState(), updatedAt: new Date().toISOString() };
+      const savedAt = await pushState(watchId, empty);
+      const state = { ...empty, updatedAt: savedAt ?? empty.updatedAt };
+      writeLocal(state);
+      set({ state, syncError: null });
+      return true;
+    } catch (error) {
+      set({ syncError: error instanceof Error ? error.message : 'Could not clear the synced watchlist.' });
+      return false;
+    } finally {
+      set({ clearing: false });
     }
   },
   runTarget: async (targetId) => {
+    if (get().clearing) return 'The watchlist is being cleared.';
     const { watchId, state } = get();
     if (!watchId) return 'Watch ID is unavailable in this browser.';
     set({ runningTargetId: targetId, syncError: null });
@@ -292,6 +318,7 @@ export const useWatchlistStore = create<WatchlistStore>((set, get) => ({
     }
   },
   runDue: async () => {
+    if (get().clearing) return 'The watchlist is being cleared.';
     const { watchId } = get();
     if (!watchId) return 'Watch ID is unavailable in this browser.';
     set({ syncing: true, syncError: null });
@@ -320,6 +347,7 @@ export const useWatchlistStore = create<WatchlistStore>((set, get) => ({
     }
   },
   syncNow: async () => {
+    if (get().clearing) return;
     const { watchId, state } = get();
     if (!watchId) return;
     set({ syncing: true, syncError: null });

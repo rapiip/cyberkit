@@ -631,6 +631,25 @@ textarea.input-cyber {
   background: var(--accent-soft);
 }
 
+.settings-theme-options {
+  display: inline-flex;
+  max-width: 100%;
+  flex-wrap: wrap;
+}
+
+@media (max-width: 359px) {
+  .settings-theme-options {
+    display: flex;
+  }
+
+  .settings-theme-options .tab-item {
+    flex: 1 0 auto;
+    justify-content: center;
+    gap: 4px;
+    padding-inline: 6px;
+  }
+}
+
 } /* end @layer components */
 
 /* Focus styles stay unlayered so the focus ring always wins over utilities.

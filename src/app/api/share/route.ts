@@ -11,7 +11,9 @@ import {
 import { kvDel, kvGetJson, kvSetJson } from '@/lib/server/kv';
 import {
   isShareEnvelope,
+  SHARE_DELETE_TOKEN_PATTERN,
   SHARE_FORMAT_VERSION,
+  SHARE_ID_PATTERN,
   SHARE_MAX_AGE_DAYS,
   type ShareEnvelope,
 } from '@/lib/security/share';
@@ -26,8 +28,6 @@ import {
  */
 
 const SHARE_KEY_PREFIX = `cyberkit:share:v${SHARE_FORMAT_VERSION}:`;
-const SHARE_ID_PATTERN = /^[A-Za-z0-9_-]{16}$/;
-const DELETE_TOKEN_PATTERN = /^[A-Za-z0-9_-]{32,64}$/;
 const SHARE_MAX_REQUEST_BYTES = 1024 * 1024;
 
 interface StoredShareRecord {
@@ -164,7 +164,7 @@ export async function DELETE(request: Request) {
     if (rate.limited) return rateLimitResponse(rate.retryAfter);
 
     const deleteToken = (request.headers.get('x-share-delete-token') ?? '').trim();
-    if (!DELETE_TOKEN_PATTERN.test(deleteToken)) {
+    if (!SHARE_DELETE_TOKEN_PATTERN.test(deleteToken)) {
       return errorResponse(
         'A valid x-share-delete-token header is required to revoke a shared report.',
         403,

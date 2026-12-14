@@ -883,20 +883,18 @@ ${(resData.findings || [])
         </div>
       )}
 
-      {score !== null && (
-        <AuditSharePanel
-          target={auditedTarget || url.trim()}
-          title={`Audit: ${(() => {
-            try {
-              return new URL(auditedTarget.startsWith('http') ? auditedTarget : `https://${auditedTarget}`).hostname;
-            } catch {
-              return auditedTarget || url.trim();
-            }
-          })()}`}
-          findings={findings}
-          body={auditReport}
-        />
-      )}
+      <AuditSharePanel report={score === null ? null : {
+        target: auditedTarget || url.trim(),
+        title: `Audit: ${(() => {
+          try {
+            return new URL(auditedTarget.startsWith('http') ? auditedTarget : `https://${auditedTarget}`).hostname;
+          } catch {
+            return auditedTarget || url.trim();
+          }
+        })()}`,
+        findings,
+        body: auditReport,
+      }} />
 
       {(redirectChain.length > 0 || score !== null) && (
         <div className="glass-card p-6 space-y-4">

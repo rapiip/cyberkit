@@ -93,30 +93,39 @@ export async function kvGet(key: string): Promise<string | null> {
   return memoryRead(key);
 }
 
-export async function kvSet(key: string, value: string, ttlSeconds?: number): Promise<void> {
+interface KvWriteOptions {
+  fallbackToMemory?: boolean;
+}
+
+export async function kvSet(
+  key: string,
+  value: string,
+  ttlSeconds?: number,
+  { fallbackToMemory = true }: KvWriteOptions = {},
+): Promise<void> {
   if (redisConfig()) {
     try {
       const command =
         ttlSeconds === undefined
           ? ['SET', key, value]
           : ['SET', key, value, 'EX', Math.max(1, Math.round(ttlSeconds))];
-      await redisCommand(command);
+      const result = await redisCommand<string>(command);
+      if (result !== 'OK') throw new Error('Redis did not confirm the write.');
+      memoryStore().delete(key);
       return;
-    } catch {
-      // Fall back to process-local memory when Redis is unreachable.
+    } catch (error) {
+      if (!fallbackToMemory) throw error;
     }
   }
   memoryWrite(key, value, ttlSeconds);
 }
 
 export async function kvDel(key: string): Promise<void> {
-  memoryStore().delete(key);
-  if (!redisConfig()) return;
-  try {
-    await redisCommand(['DEL', key]);
-  } catch {
-    // Nothing else to clean up.
+  if (redisConfig()) {
+    const result = await redisCommand<number>(['DEL', key]);
+    if (typeof result !== 'number') throw new Error('Redis did not confirm the deletion.');
   }
+  memoryStore().delete(key);
 }
 
 export async function kvGetJson<T>(key: string): Promise<T | null> {
@@ -129,6 +138,6 @@ export async function kvGetJson<T>(key: string): Promise<T | null> {
   }
 }
 
-export async function kvSetJson(key: string, value: unknown, ttlSeconds?: number): Promise<void> {
-  await kvSet(key, JSON.stringify(value), ttlSeconds);
+export async function kvSetJson(key: string, value: unknown, ttlSeconds?: number, options?: KvWriteOptions): Promise<void> {
+  await kvSet(key, JSON.stringify(value), ttlSeconds, options);
 }

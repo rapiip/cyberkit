@@ -90,6 +90,7 @@ export default function SettingsPage() {
   const [syncAction, setSyncAction] = useState<'push' | 'pull' | null>(null);
   const [importStatus, setImportStatus] = useState('');
   const [dangerAction, setDangerAction] = useState<DangerAction>(null);
+  const [watchlistCleared, setWatchlistCleared] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   const lastSyncedAt = useSyncExternalStore(
@@ -114,7 +115,12 @@ export default function SettingsPage() {
   const resetLabs = useLabProgressStore((state) => state.resetProgress);
   const watchTargets = useWatchlistStore((state) => state.state.targets);
   const loadWatchlist = useWatchlistStore((state) => state.load);
-  const clearWatchlistLocal = useWatchlistStore((state) => state.clearAllLocal);
+  const clearWatchlist = useWatchlistStore((state) => state.clearAll);
+  const clearingWatchlist = useWatchlistStore((state) => state.clearing);
+  const watchlistBusy = useWatchlistStore((state) =>
+    !state.loaded || state.clearing || state.syncing || Boolean(state.runningTargetId)
+  );
+  const watchlistError = useWatchlistStore((state) => state.syncError);
 
   useEffect(() => {
     loadHistory();
@@ -129,6 +135,18 @@ export default function SettingsPage() {
 
   const handleThemeChange = (next: ThemePreference) => {
     saveThemePreference(next);
+  };
+
+  const handleClearWatchlist = async () => {
+    if (dangerAction !== 'watchlist') {
+      setWatchlistCleared(false);
+      setDangerAction('watchlist');
+      return;
+    }
+    if (await clearWatchlist()) {
+      setWatchlistCleared(true);
+      setDangerAction(null);
+    }
   };
 
   const rememberLastSyncedAt = (value: string) => {
@@ -295,7 +313,7 @@ export default function SettingsPage() {
           <h2 className="font-semibold text-sm">Appearance</h2>
           <p className="mt-1 text-xs text-muted-foreground">Switch between Dark, Light, or your operating system theme.</p>
         </div>
-        <div className="tab-bar inline-flex" role="radiogroup" aria-label="Color theme">
+        <div className="tab-bar settings-theme-options" role="radiogroup" aria-label="Color theme">
           {([
             { id: 'dark', label: 'Dark', icon: Moon },
             { id: 'light', label: 'Light', icon: Sun },
@@ -545,17 +563,12 @@ export default function SettingsPage() {
           </button>
           <button
             type="button"
-            onClick={() => {
-              if (dangerAction === 'watchlist') {
-                clearWatchlistLocal();
-                setDangerAction(null);
-                return;
-              }
-              setDangerAction('watchlist');
-            }}
+            onClick={() => void handleClearWatchlist()}
+            disabled={watchlistBusy || watchTargets.length === 0}
+            aria-describedby={dangerAction === 'watchlist' ? 'clear-watchlist-description' : undefined}
             className="btn-cyber btn-danger text-sm"
           >
-            <Trash2 size={14} aria-hidden="true" /> {dangerAction === 'watchlist' ? 'Confirm clear watchlist' : `Clear Local Watchlist (${watchTargets.length})`}
+            <Trash2 size={14} aria-hidden="true" /> {clearingWatchlist ? 'Clearing watchlist…' : dangerAction === 'watchlist' ? 'Confirm clear watchlist' : `Clear Watchlist (${watchTargets.length})`}
           </button>
           <button
             type="button"
@@ -586,7 +599,16 @@ export default function SettingsPage() {
             <Trash2 size={14} aria-hidden="true" /> {dangerAction === 'recipes' ? 'Confirm clear saved recipes' : 'Clear Saved Pipeline Recipes'}
           </button>
         </div>
-        {dangerAction && (
+        {dangerAction === 'watchlist' && (
+          <p id="clear-watchlist-description" className="text-sm text-muted-foreground">
+            Clear all tracked targets, snapshots, and alerts from this browser and its synced copy.
+          </p>
+        )}
+        {dangerAction === 'watchlist' && watchlistError && (
+          <p role="alert" className="text-sm text-status-fail">Could not clear watchlist. {watchlistError}</p>
+        )}
+        {watchlistCleared && <p role="status" className="text-sm text-muted-foreground">Watchlist cleared.</p>}
+        {dangerAction && !clearingWatchlist && (
           <button type="button" onClick={() => setDangerAction(null)} className="btn-cyber btn-ghost w-full text-sm">
             Cancel destructive action
           </button>

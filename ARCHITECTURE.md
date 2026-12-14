@@ -28,7 +28,7 @@ CyberKit employs a hybrid processing model to prioritize privacy and security:
 5. **Output**: Result model normalizes data into a standard schema (Findings, Evidence, Source) and presents it to the user.
 
 ## 5. Retention and Provider Policy
-- **Cloud Sync & Encrypted Share**: Workspaces synced to Redis and shared audit reports use client-side AES-256-GCM envelopes. The server NEVER sees plaintext or decryption keys. Share revocation requires a one-time `deleteToken` whose SHA-256 hash is stored server-side.
+- **Cloud Sync & Encrypted Share**: Workspaces synced to Redis and shared audit reports use client-side AES-256-GCM envelopes. The server NEVER sees plaintext or decryption keys. Audit saves the share ID, revocation token, and expiry in the creating browser so the creator can revoke the link after reloading. The decryption key stays in the URL fragment, and the server stores only a SHA-256 hash of the revocation token.
 - **Expiry**: Cloud Sync envelopes expire after 30 days by default (`CLOUD_SYNC_RETENTION_DAYS`, 1–90 days); encrypted share links expire after 7 days.
 - **History Export**: Password, secret, JWT, file triage/hash, IOC, HMAC, and random-string tools are explicitly excluded from local history, reports, exports, and Cloud Sync.
 
